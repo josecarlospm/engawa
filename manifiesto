@@ -1,0 +1,355 @@
+ojEC61OrbEnXw9NlL4C7YBlyLh+87o89U9TJvZ74MS9pSJt2EmFczLzDIpnhfk4N1TBHZDG3Rf2t8aLUTgFqAA==
+{
+ "paquete": "engawa",
+ "version": 2026122301,
+ "novedades": [
+  "Nuevo nombre: Engawa",
+  "Dibujo, imágenes y noticias más rápidos (Rust)",
+  "Fondo de reposo sin franjas"
+ ],
+ "blob": "engawa-2026122301.bin",
+ "tam": 621745,
+ "sha256": "dda7f35f9d4c0f11e4d9a1cb0f4e6e35d4fcf9d3cc3f55cd53901b76daab3707",
+ "ficheros": [
+  {
+   "ruta": "plugins/engawa.koplugin/_meta.lua",
+   "tam": 231,
+   "sha256": "4c2060500547281a25502ba111e44e70d7dee9572870e65806a7e62229828db5"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_barra.lua",
+   "tam": 4148,
+   "sha256": "3ba8811dee580906f20b2ffe069dba6e99006322afcf1f3f0dd30cb888ca811c"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_cargando.lua",
+   "tam": 6766,
+   "sha256": "68b005e434ff49f4240dd472fec4f07786686fb701b7874af92f3e4d1dbd9fa3"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_datos.lua",
+   "tam": 20797,
+   "sha256": "7e5de550a3be16002291ea9a4075e13f8064df867cf86fd63b71208b3e68acec"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_lectura.lua",
+   "tam": 15551,
+   "sha256": "0619e1ecf0b0a255edf799d693fda26d72c8bcbb6ed95112fe0f294f9e8cfd47"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_nativo.lua",
+   "tam": 7770,
+   "sha256": "7f9e85229984372dd8083a27ac60d39e134745b9389c10805c615b88400f4c2f"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_noticias.lua",
+   "tam": 20768,
+   "sha256": "d5a78e7820a76ecf6cd702b3660e1e940cc3b162ace99c7e990d2d082e698e8c"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_panel.lua",
+   "tam": 15681,
+   "sha256": "d6b4e822ca1175f38825d10d9dd00f31e5e96ae65168837d7377f948b7e8dbfe"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_periodico.lua",
+   "tam": 24421,
+   "sha256": "d5aab35826e3d701c2bddaa28fb1eeacf5df5e256a8a9bcfc3bfe33c810d4e40"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_piezas.lua",
+   "tam": 6658,
+   "sha256": "813ba8dae37924d8dd31514bb7b59adb88bfaa3907af22ca8039fbeb4c60f860"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_populares.lua",
+   "tam": 11393,
+   "sha256": "a7acd24879d6e6cdde11a64ca796ecb586027008ff37e59b8a95f91bfa452060"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_reposo.lua",
+   "tam": 13591,
+   "sha256": "b8000b0903e04d753e1d9983e16f247c9de7750831000b135b7896b4c2772ec5"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_tiempo.lua",
+   "tam": 4534,
+   "sha256": "f35d076bebf8eaa5c8a177730ab5dd2a918a8c31d019a8c98e60f75c572797cc"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_vista.lua",
+   "tam": 46543,
+   "sha256": "90b9aba9c6cd5787e836ae389ec3a241304d48ab739f17349489854779ca9006"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/main.lua",
+   "tam": 30734,
+   "sha256": "5dabd5da829f1907cda3784c2d878cf8f1c0aeb4c8c02eb7471fb67d949e73ca"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/lib/libengawa-armhf.so",
+   "tam": 335308,
+   "sha256": "d6c45ffa1291a511e457676ef9ea560f5d010a38af9c335dd01c6c8b3cfb27ac"
+  },
+  {
+   "ruta": "icons/appbar.filebrowser.svg",
+   "tam": 896,
+   "sha256": "557aa262fe14985573093015f983d52a5ba0b6e68e2cc567039276f6edbba3c1"
+  },
+  {
+   "ruta": "icons/appbar.menu.svg",
+   "tam": 590,
+   "sha256": "80b2b1b79f6e34014cd7f513b1f9ab6e7454864dad67826f37c60a4d63c851b2"
+  },
+  {
+   "ruta": "icons/appbar.navigation.svg",
+   "tam": 891,
+   "sha256": "99bd6e7b7fa87b3b04a71a66f3aef6ef0ea4b2c9e87c7d3e71328f628709b0f7"
+  },
+  {
+   "ruta": "icons/appbar.search.svg",
+   "tam": 547,
+   "sha256": "7af45d92bc02f155fba6918366d516bfe7e0fa24ae70b7b60d4f1a35a9534ab8"
+  },
+  {
+   "ruta": "icons/appbar.settings.svg",
+   "tam": 1125,
+   "sha256": "bfe7c8b7b845985024401c3e121e29fbd9a1df5d1afb93d4790f687d4c6af9c8"
+  },
+  {
+   "ruta": "icons/appbar.tools.svg",
+   "tam": 850,
+   "sha256": "f2c278cbbea0921356215a25a29a4247279b8e9118cae5a90d9a6234252e3b0a"
+  },
+  {
+   "ruta": "icons/appbar.typeset.svg",
+   "tam": 610,
+   "sha256": "e9c2c98e89faf97e2db7b2e12315018c1084f9f42cf6aab5c1d94fa4981552ba"
+  },
+  {
+   "ruta": "icons/engawa.ajustes.blanco.svg",
+   "tam": 1125,
+   "sha256": "0f14921e3d361130cfc153f456a0c08fbfdc2740c5ef6f475c5884ae03df2259"
+  },
+  {
+   "ruta": "icons/engawa.ajustes.svg",
+   "tam": 1125,
+   "sha256": "bfe7c8b7b845985024401c3e121e29fbd9a1df5d1afb93d4790f687d4c6af9c8"
+  },
+  {
+   "ruta": "icons/engawa.apagar.blanco.svg",
+   "tam": 716,
+   "sha256": "5b5883626258de3f6ad744032f172364bdd940a781a0a917a9d644465339b549"
+  },
+  {
+   "ruta": "icons/engawa.apagar.svg",
+   "tam": 716,
+   "sha256": "92752c4283b44f7a94575892d18563aaabcbb16384e3e294a6e578cc120e0eed"
+  },
+  {
+   "ruta": "icons/engawa.bateria.1.svg",
+   "tam": 677,
+   "sha256": "89bca19378459fe371515086b1b500e26444873202e893325fc70a7bb3aefc16"
+  },
+  {
+   "ruta": "icons/engawa.bateria.2.svg",
+   "tam": 684,
+   "sha256": "391eea927337501b2fd8d7054bdf941457cd44c661ef8836f3a23258037afe18"
+  },
+  {
+   "ruta": "icons/engawa.bateria.3.svg",
+   "tam": 685,
+   "sha256": "1238ce2d69c0e4ed106fcc58fd8ff10c86721481b215722c08b8d70308f122a0"
+  },
+  {
+   "ruta": "icons/engawa.bateria.4.svg",
+   "tam": 685,
+   "sha256": "3fc5e3dfc47347f3121f6a577c740b0ace87f3f282a3ad62f88a4b1c3e647e9b"
+  },
+  {
+   "ruta": "icons/engawa.bateria.5.svg",
+   "tam": 685,
+   "sha256": "a9183e40b3b12dc91367f54ab9876a053e94374b0d036aa6e902dc99fc3273a2"
+  },
+  {
+   "ruta": "icons/engawa.bateria.6.svg",
+   "tam": 685,
+   "sha256": "fee75210884e1168c479a24672f4815b3acd7ef3b1fee6f13b409bd20ccf28f4"
+  },
+  {
+   "ruta": "icons/engawa.bateria.carga.svg",
+   "tam": 743,
+   "sha256": "f65a2b98d5b1e487d0b73a2c558e83e2ec3d2847bf2cd8653ef36e9db83f6195"
+  },
+  {
+   "ruta": "icons/engawa.bateria.llena.svg",
+   "tam": 688,
+   "sha256": "f7ad0687ab66606323101ef56732bdcf5e0b00bf6ac4f6cd6e971fa9cdcc5261"
+  },
+  {
+   "ruta": "icons/engawa.calidez.blanco.svg",
+   "tam": 833,
+   "sha256": "6cf1ff99f1b07f59d8c8ca9b7b05d9acae277f91232123dca71c3fa5b1b82fd4"
+  },
+  {
+   "ruta": "icons/engawa.calidez.svg",
+   "tam": 833,
+   "sha256": "083cbe208d0a5474620359a0f4d6ed7a9639d76f42bb270b0f73d743de097368"
+  },
+  {
+   "ruta": "icons/engawa.luz.blanco.svg",
+   "tam": 1323,
+   "sha256": "697bb00b692b69a1942e018f9928485dd38ad838d0550a405ccfd96d67229b5e"
+  },
+  {
+   "ruta": "icons/engawa.luz.svg",
+   "tam": 1323,
+   "sha256": "0972bffa864731642245b0f418668abcc06e223cf9ffab4c862eaaf2bcdd5938"
+  },
+  {
+   "ruta": "icons/engawa.noche.blanco.svg",
+   "tam": 520,
+   "sha256": "bce0795f3700398376cd5fe86c38d81a4d99c04b59f943d0286e8965172bfd2c"
+  },
+  {
+   "ruta": "icons/engawa.noche.svg",
+   "tam": 520,
+   "sha256": "6c1dab904d2eb9f7928f17ee780dfecda0df84c106c19fdd753f74ce6b9dcff1"
+  },
+  {
+   "ruta": "icons/engawa.noticias.svg",
+   "tam": 748,
+   "sha256": "fe525eb31fd4cf87f0221e6f30f5b7151bdcbf93be5754cb5bd6e2a4df9b5eee"
+  },
+  {
+   "ruta": "icons/engawa.play.blanco.svg",
+   "tam": 461,
+   "sha256": "e2f92e03163a705ee545ec4bb9a7daeb5df2271ea20afb767ab5d33232c61533"
+  },
+  {
+   "ruta": "icons/engawa.rakuyomi.svg",
+   "tam": 1301,
+   "sha256": "f83cc8f3486a9550c10052ef7d73398c686ff9ff9ae875735d60bf37d9668808"
+  },
+  {
+   "ruta": "icons/engawa.refrescar.blanco.svg",
+   "tam": 624,
+   "sha256": "ba2397fdbf5bca4b7d345f25387f7b8f043ae5a6e1781b77fb412542f68f5f3b"
+  },
+  {
+   "ruta": "icons/engawa.refrescar.svg",
+   "tam": 624,
+   "sha256": "3ca5acca3aa5e90b704153d8ba35075641c39f9dc26054d006e11f627985b48c"
+  },
+  {
+   "ruta": "icons/engawa.reiniciar.blanco.svg",
+   "tam": 732,
+   "sha256": "30e77d7417b272b3b615baa644702ce51b435eaeb9c0d9c0a74ef1af801c170c"
+  },
+  {
+   "ruta": "icons/engawa.reiniciar.svg",
+   "tam": 732,
+   "sha256": "3647dac21b84a5395cba421d408c28897c99eece2f46a535b02320ed766714e8"
+  },
+  {
+   "ruta": "icons/engawa.rotar.blanco.svg",
+   "tam": 925,
+   "sha256": "e924add1de9d199547ec95b8162f9a213b23905bce84e3a1382009074186cce6"
+  },
+  {
+   "ruta": "icons/engawa.rotar.svg",
+   "tam": 925,
+   "sha256": "e66570b430f8164882c53c0cfb3ac6849705d41b044858bb5c1f567a90ad396a"
+  },
+  {
+   "ruta": "icons/engawa.suspender.blanco.svg",
+   "tam": 589,
+   "sha256": "fe224577c8755d4ce5448bb705fd2c9ff124f1f7710aab5ef424c724dc37820e"
+  },
+  {
+   "ruta": "icons/engawa.suspender.svg",
+   "tam": 589,
+   "sha256": "29a5a0891efc8c3c16590c11475bb04c611107b3f4965b749b982f2aa5e35ed7"
+  },
+  {
+   "ruta": "icons/engawa.tiempo.despejado.svg",
+   "tam": 1696,
+   "sha256": "c094e736d1ec00264a2dee7c8b7a7eb2d9271f1f2543d90e75966ab838121d83"
+  },
+  {
+   "ruta": "icons/engawa.tiempo.intervalos.svg",
+   "tam": 1568,
+   "sha256": "ffa4cd1eac2991a5a980a5213618c2d32fbed43264e4589761ba31c9158cea1b"
+  },
+  {
+   "ruta": "icons/engawa.tiempo.llovizna.svg",
+   "tam": 1130,
+   "sha256": "8527c09f6b39e2de9afecdd591e26427ef70e7fd3ce092813b2ca0ba03aad52a"
+  },
+  {
+   "ruta": "icons/engawa.tiempo.lluvia.svg",
+   "tam": 902,
+   "sha256": "e1762b7db267f99b6485386a6308dccbfc6e5b35184c5aca538e45aa0e4f3df2"
+  },
+  {
+   "ruta": "icons/engawa.tiempo.niebla.svg",
+   "tam": 1124,
+   "sha256": "1a3b70a49a5276ffae873eca3e2977935f264384899599e7e77fc350a44ff401"
+  },
+  {
+   "ruta": "icons/engawa.tiempo.nieve.svg",
+   "tam": 1433,
+   "sha256": "7edfa5fc57b5f0e485fa986437e42b3c709145a035151021372e6308d0d78c7c"
+  },
+  {
+   "ruta": "icons/engawa.tiempo.noche_despejada.svg",
+   "tam": 613,
+   "sha256": "4b4bc2334a6e60e2f3d2cbf07a4d999fe4f50460e7c7270f129a30c6d99063f5"
+  },
+  {
+   "ruta": "icons/engawa.tiempo.nublado.svg",
+   "tam": 563,
+   "sha256": "f9d796cd7898fa075bc1a88b9a04826c06b6ee271db0427c58864d4ec72c33ad"
+  },
+  {
+   "ruta": "icons/engawa.tiempo.tormenta.svg",
+   "tam": 1163,
+   "sha256": "d75957e562b1b94dd8edf032cefc340e10ea3ded6e003b3a216c02c07c6a73da"
+  },
+  {
+   "ruta": "icons/engawa.wifi.blanco.svg",
+   "tam": 716,
+   "sha256": "91282d6fdc37d7ed70f67dea40e005e101bc7d83b814bb6629c0c52489129bf2"
+  },
+  {
+   "ruta": "icons/engawa.wifi.svg",
+   "tam": 716,
+   "sha256": "d587ae38e5c07f53b5aaf75957b56f6a0bab95c604d92bb5c94291bff80017ae"
+  },
+  {
+   "ruta": "icons/engawa.wifi_off.blanco.svg",
+   "tam": 959,
+   "sha256": "18a7fac4a1c2da30d7e17147860f71cc58c83492cbfaa383decd39ebf81de65b"
+  },
+  {
+   "ruta": "icons/engawa.wifi_off.svg",
+   "tam": 959,
+   "sha256": "7cc81ee44b1853a38348cc283495a03ea830ca051e31da6c6070112010ddbaa7"
+  },
+  {
+   "ruta": "icons/home.svg",
+   "tam": 580,
+   "sha256": "b7c62a7b1cdb94df51cf197b3d99126943f7caeb00b2d7990304ff9904cac021"
+  },
+  {
+   "ruta": "patches/2-engawa-interfaz.lua",
+   "tam": 14393,
+   "sha256": "de6484807c61e3c8c446e0d3b7a474400afad8260ffeea5918179f1df51f7d71"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/version.txt",
+   "tam": 11,
+   "sha256": "431ed872e19d0c8f09c30885475853879ec8b41ee39a62740abadf2870b143f6"
+  }
+ ]
+}
