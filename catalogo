@@ -1,0 +1,180 @@
+doirwtCgy/2KKBn0pkkHerYUzKNgT7uxqfS/C3zmLS3FyZGN9lFKcrxqe8WcZRQsfoj0vOci/gos/WmdCCvXDg==
+{
+ "paquete": "engawa-catalogo",
+ "serie": 2026122303,
+ "apps": [
+  {
+   "id": "dibujo",
+   "nombre": "Dibujo",
+   "resumen": "Planos y bocetos a escala con el lápiz: líneas, formas, cotas y capas.",
+   "version": 1,
+   "engawa_min": 2026122303,
+   "icono": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- Material Symbols Rounded \"design_services\" (Google, Apache License 2.0) -->\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\" viewBox=\"0 0 960 960\"><g transform=\"translate(0 960)\"><path fill=\"#000000\" d=\"m357-513 90-90-75-75-27 27q-9 9-21 9t-21-9q-9-9-9-21t9-21l27-27-75-74-90 90 192 191Zm346 348 90-91-75-75-27 27q-9 9-21 9t-21-9q-9-9-9-21t9-21l27-27-74-74-90 90 191 192Zm8-615 70 70-70-70ZM150-120q-13 0-21.5-8.5T120-150v-114q0-6 2-11t7-10l185-185-202-202q-14-14-13.5-32t13.5-32l110-112q14-14 32-14t32 14l204 203 178-178q9-9 20-13t22-4q11 0 22 4t20 13l71 71q9 9 13 20t4 22q0 11-4 22t-13 20L645-490l203 203q14 14 14 32t-14 32L737-113q-14 14-32 14t-32-14L471-315 285-129q-5 5-10 7t-11 2H150Zm30-60h70l393-394-70-70-393 394v70Zm428-429-35-35 70 70-35-35Z\"/></g></svg>\n",
+   "blob": "app-dibujo-1.bin",
+   "tam": 84054,
+   "sha256": "4531c98735365dc91d0f57f5ee967dd49ea19453e07b25d81d4b09fcd501811a",
+   "ficheros": [
+    {
+     "ruta": "app.lua",
+     "tam": 259,
+     "sha256": "cd83e9e0d51ce5271720b741e4c7b2aa4eb7ee1a8a4f005314b067728bf37289"
+    },
+    {
+     "ruta": "archivo.lua",
+     "tam": 3234,
+     "sha256": "dd9d36850c319a21f482e8d70fe5603d07fddb7cdd098b407f2967ea99b9e241"
+    },
+    {
+     "ruta": "documento.lua",
+     "tam": 16477,
+     "sha256": "c657b659a13a0555d8149dd2e2307d154c3a1b9d93c9dc278064463b6dd66cf5"
+    },
+    {
+     "ruta": "ficha.json",
+     "tam": 176,
+     "sha256": "5ea410d9123888a9ab52308142534ad83645af60850b27b786bde7ef06ef5e61"
+    },
+    {
+     "ruta": "icono.svg",
+     "tam": 824,
+     "sha256": "d6eca700fb09206a2a24080c4ae5d3299e216d1e2dad1e183a8b59f5f729f820"
+    },
+    {
+     "ruta": "iconos/capas.svg",
+     "tam": 645,
+     "sha256": "d9b0429fef314cb12aa073c035f9c32b0f5ed4a801e9af151f5ea05831c56efe"
+    },
+    {
+     "ruta": "iconos/circ.svg",
+     "tam": 569,
+     "sha256": "aded4f067121a14a345fa363785a80ff41fb67c28957c64f4034f1aa7cdb8859"
+    },
+    {
+     "ruta": "iconos/circ_b.svg",
+     "tam": 569,
+     "sha256": "0ce6d49107fa1e01dc01b8c92448bbf80c268977889506a6260a95f3632dd562"
+    },
+    {
+     "ruta": "iconos/cota.svg",
+     "tam": 699,
+     "sha256": "4342d46b7d183a0220a8e42529007bcaca510376e0e1877d7047d9c7660eed4c"
+    },
+    {
+     "ruta": "iconos/cota_b.svg",
+     "tam": 699,
+     "sha256": "59f9ed4ac8a3cbbe316e323939a41a7b2c9f7e9cdbb7efe645729e35ec77d973"
+    },
+    {
+     "ruta": "iconos/deshacer.svg",
+     "tam": 545,
+     "sha256": "ff38cf83ac894d0d7d9a26cdcda9f923417a0185069383c9e9fbb8196c3c820d"
+    },
+    {
+     "ruta": "iconos/goma.svg",
+     "tam": 595,
+     "sha256": "8362d896f92b87bbbaa28410775aef446a247758a9472cc1c3fa1360fcfc4a38"
+    },
+    {
+     "ruta": "iconos/goma_b.svg",
+     "tam": 595,
+     "sha256": "74ef0c9d7fa1102229f5ad63ef3fdab47fba6b2bc803234c4446d6b8cc1a21a2"
+    },
+    {
+     "ruta": "iconos/lapiz.svg",
+     "tam": 527,
+     "sha256": "f4324d78dce259310049dff761ee31f0131414e8849dbc6c5e8702eb657466c6"
+    },
+    {
+     "ruta": "iconos/lapiz_b.svg",
+     "tam": 527,
+     "sha256": "ab5d5a8f8aac89540dd76a686d932f711458c4c843f655014518396fe35cb19c"
+    },
+    {
+     "ruta": "iconos/linea.svg",
+     "tam": 362,
+     "sha256": "fc8b7baf5fe18610c2658b12d41da9786b42a16b3e5cdb398945b2b40eacfe34"
+    },
+    {
+     "ruta": "iconos/linea_b.svg",
+     "tam": 362,
+     "sha256": "7130b39bdd87738193fd6ef924e2c388cab964b1434446c533c1335c95989876"
+    },
+    {
+     "ruta": "iconos/mano.svg",
+     "tam": 990,
+     "sha256": "6109c6def849fe3530891dc3b49d1d07f0c965f76b8a32d85be4183053b18f17"
+    },
+    {
+     "ruta": "iconos/mano_b.svg",
+     "tam": 990,
+     "sha256": "bc1a6cef18d2b2717d15a19255b052951732aa274d0ec085277b0ba66100449e"
+    },
+    {
+     "ruta": "iconos/mas.svg",
+     "tam": 982,
+     "sha256": "64d4551cc3b1f780c0e1bb413704423790d7079457dd71e854a3cbd6e1a69464"
+    },
+    {
+     "ruta": "iconos/menos.svg",
+     "tam": 809,
+     "sha256": "883466441056bc7e89938e1dd9bb03cfb5f13be8b790a602350da90afdb6c056"
+    },
+    {
+     "ruta": "iconos/menu.svg",
+     "tam": 601,
+     "sha256": "abc4b7c43d1000fee6f16bdd1cdbe06f86b2e2dd66d3536731ecefe463d20181"
+    },
+    {
+     "ruta": "iconos/rect.svg",
+     "tam": 487,
+     "sha256": "ac37e2ccb4d09cb5be5235766ac5bd31b781cd3fafe6643c3380364f87cc6151"
+    },
+    {
+     "ruta": "iconos/rect_b.svg",
+     "tam": 487,
+     "sha256": "3f7291e248c50658ee9b382bea010f676e5335f7bc11f49d221c2de8c8f59369"
+    },
+    {
+     "ruta": "iconos/rehacer.svg",
+     "tam": 545,
+     "sha256": "4ecb595074658cf694e860672cb61e1352d77ab805d77ba6c2e8980071c71279"
+    },
+    {
+     "ruta": "iconos/sel.svg",
+     "tam": 466,
+     "sha256": "6e2efd5ceb2f8425a656b623a31628af0a00b72fae4566ba473c75bae1efc0f2"
+    },
+    {
+     "ruta": "iconos/sel_b.svg",
+     "tam": 466,
+     "sha256": "915d32fb905e7b828077aea4576a7098bb5a668d4ffbec9fc83956c110bd6ae1"
+    },
+    {
+     "ruta": "iconos/texto.svg",
+     "tam": 540,
+     "sha256": "c6d5968c54b200dc156389ffe2f4198d54cb8541b4da3628bc936a5199669320"
+    },
+    {
+     "ruta": "iconos/texto_b.svg",
+     "tam": 540,
+     "sha256": "9fe7246cf04cf67cad3f6d83f65f8485ebbfee9f2c80f41b963f51acd94538f2"
+    },
+    {
+     "ruta": "lapiz.lua",
+     "tam": 4126,
+     "sha256": "189f1bb819d450c3b44de9e4d9f8a20db20f09123af503eeab967e84e67e3465"
+    },
+    {
+     "ruta": "pintor.lua",
+     "tam": 7233,
+     "sha256": "4dd47b57c0b67db19bb82567ed5eadd2b2404850065355e88bc7461a99cd2cc2"
+    },
+    {
+     "ruta": "vista.lua",
+     "tam": 37128,
+     "sha256": "f540fabc47c3becd7b929b9a680d7f18b5154c60d449fe202fd0493f5c7404cf"
+    }
+   ]
+  }
+ ]
+}

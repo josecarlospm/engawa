@@ -1,19 +1,24 @@
-T6kpqJJv0LHDqN/HrAieUakoDVGa9JzdhOD/srY6TPmthrnZoXikzVKQN8oZFjMVmeop42FlMPvJnxx4ckF+CQ==
+DYUm1N7qfYLHEi1Iml9OcHy8nEiLu6tqOnh+1Qyi/AFfGRPMKHv1wicJhPsSrCrvYNkEPB9Uhdai8grQXq0YAw==
 {
  "paquete": "engawa",
- "version": 2026122302,
+ "version": 2026122303,
  "novedades": [
-  "App Claude: pregunta sobre la página, un texto o un fichero a través de tu PC",
-  "Claude en la barra de abajo y al seleccionar texto en un libro"
+  "Apps y Tienda: instala apps nuevas por wifi desde la barra de abajo",
+  "Primera app: Dibujo, planos y bocetos a escala con el lápiz"
  ],
- "blob": "engawa-2026122302.bin",
- "tam": 655086,
- "sha256": "36cfff50ae291a8d57a73f443304a9c64f3b33239b499d23a94f716fc372162e",
+ "blob": "engawa-2026122303.bin",
+ "tam": 688390,
+ "sha256": "12b5c46a72f0e00d40de9082f26757685b4ad83cb763f7c78f4d8618d7cd2eeb",
  "ficheros": [
   {
    "ruta": "plugins/engawa.koplugin/_meta.lua",
    "tam": 231,
    "sha256": "4c2060500547281a25502ba111e44e70d7dee9572870e65806a7e62229828db5"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_apps.lua",
+   "tam": 13666,
+   "sha256": "e22ce6d26814546727472fcdc1412893460687cf66ab2d38c29aca250b694507"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_barra.lua",
@@ -42,8 +47,8 @@ T6kpqJJv0LHDqN/HrAieUakoDVGa9JzdhOD/srY6TPmthrnZoXikzVKQN8oZFjMVmeop42FlMPvJnxx4
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_nativo.lua",
-   "tam": 7770,
-   "sha256": "7f9e85229984372dd8083a27ac60d39e134745b9389c10805c615b88400f4c2f"
+   "tam": 10526,
+   "sha256": "5f2df949dc930e5737d77b9fdd05bd406c0006ab05310bffd263d94a44336be6"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_noticias.lua",
@@ -62,8 +67,8 @@ T6kpqJJv0LHDqN/HrAieUakoDVGa9JzdhOD/srY6TPmthrnZoXikzVKQN8oZFjMVmeop42FlMPvJnxx4
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_piezas.lua",
-   "tam": 6658,
-   "sha256": "813ba8dae37924d8dd31514bb7b59adb88bfaa3907af22ca8039fbeb4c60f860"
+   "tam": 8388,
+   "sha256": "d32631951f0c9496339a4e69f201896f5d200f18c46020cbc3bd3019efa6aabd"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_populares.lua",
@@ -72,8 +77,8 @@ T6kpqJJv0LHDqN/HrAieUakoDVGa9JzdhOD/srY6TPmthrnZoXikzVKQN8oZFjMVmeop42FlMPvJnxx4
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_preguntar.lua",
-   "tam": 19577,
-   "sha256": "d062096a73ac588098e9889d685215cfb29fb654214bc21d0838a70748b9b7ab"
+   "tam": 18486,
+   "sha256": "3e6c82b43f66a646142e644b5a0ee07bb94001d2e1f7de74d578bc3d53ac9300"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_reposo.lua",
@@ -86,19 +91,24 @@ T6kpqJJv0LHDqN/HrAieUakoDVGa9JzdhOD/srY6TPmthrnZoXikzVKQN8oZFjMVmeop42FlMPvJnxx4
    "sha256": "f35d076bebf8eaa5c8a177730ab5dd2a918a8c31d019a8c98e60f75c572797cc"
   },
   {
+   "ruta": "plugins/engawa.koplugin/engawa_tienda.lua",
+   "tam": 10109,
+   "sha256": "6f73864d4ffb87f1117e20c1b4d2046fca97692e78880b8e87eb573e7e712dc6"
+  },
+  {
    "ruta": "plugins/engawa.koplugin/engawa_vista.lua",
    "tam": 46543,
    "sha256": "90b9aba9c6cd5787e836ae389ec3a241304d48ab739f17349489854779ca9006"
   },
   {
    "ruta": "plugins/engawa.koplugin/main.lua",
-   "tam": 34038,
-   "sha256": "09bfc15ce6ab1ca19c1b5e481a9d61e1ba7ddd64e60716b6e2338fa2444c69c5"
+   "tam": 36352,
+   "sha256": "113475fd17cd83703805bcedf837c36ac6b760a60b87d97d587b19c2fe928f5d"
   },
   {
    "ruta": "plugins/engawa.koplugin/lib/libengawa-armhf.so",
-   "tam": 335308,
-   "sha256": "d6c45ffa1291a511e457676ef9ea560f5d010a38af9c335dd01c6c8b3cfb27ac"
+   "tam": 338156,
+   "sha256": "8780490d39afc4c2af050dbd44230312621c99065927d18d8436ddc8f7ee7736"
   },
   {
    "ruta": "icons/appbar.filebrowser.svg",
@@ -154,6 +164,11 @@ T6kpqJJv0LHDqN/HrAieUakoDVGa9JzdhOD/srY6TPmthrnZoXikzVKQN8oZFjMVmeop42FlMPvJnxx4
    "ruta": "icons/engawa.apagar.svg",
    "tam": 716,
    "sha256": "92752c4283b44f7a94575892d18563aaabcbb16384e3e294a6e578cc120e0eed"
+  },
+  {
+   "ruta": "icons/engawa.apps.svg",
+   "tam": 972,
+   "sha256": "d8d0f022b01971d625a30dfa2e170569030e5138dffc70b5f55068ab594b13f8"
   },
   {
    "ruta": "icons/engawa.bateria.1.svg",
@@ -363,7 +378,7 @@ T6kpqJJv0LHDqN/HrAieUakoDVGa9JzdhOD/srY6TPmthrnZoXikzVKQN8oZFjMVmeop42FlMPvJnxx4
   {
    "ruta": "plugins/engawa.koplugin/version.txt",
    "tam": 11,
-   "sha256": "73ddb470fa4f7113054fade15b06140395aefd771bdd3a1da67e5fe0e95966a0"
+   "sha256": "94e8e8dcd00a36883b6d59388ef654c601b5a35f301c163f1b9e2b82650fed8a"
   }
  ]
 }
