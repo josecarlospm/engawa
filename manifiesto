@@ -1,15 +1,14 @@
-ojEC61OrbEnXw9NlL4C7YBlyLh+87o89U9TJvZ74MS9pSJt2EmFczLzDIpnhfk4N1TBHZDG3Rf2t8aLUTgFqAA==
+T6kpqJJv0LHDqN/HrAieUakoDVGa9JzdhOD/srY6TPmthrnZoXikzVKQN8oZFjMVmeop42FlMPvJnxx4ckF+CQ==
 {
  "paquete": "engawa",
- "version": 2026122301,
+ "version": 2026122302,
  "novedades": [
-  "Nuevo nombre: Engawa",
-  "Dibujo, imágenes y noticias más rápidos (Rust)",
-  "Fondo de reposo sin franjas"
+  "App Claude: pregunta sobre la página, un texto o un fichero a través de tu PC",
+  "Claude en la barra de abajo y al seleccionar texto en un libro"
  ],
- "blob": "engawa-2026122301.bin",
- "tam": 621745,
- "sha256": "dda7f35f9d4c0f11e4d9a1cb0f4e6e35d4fcf9d3cc3f55cd53901b76daab3707",
+ "blob": "engawa-2026122302.bin",
+ "tam": 655086,
+ "sha256": "36cfff50ae291a8d57a73f443304a9c64f3b33239b499d23a94f716fc372162e",
  "ficheros": [
   {
    "ruta": "plugins/engawa.koplugin/_meta.lua",
@@ -25,6 +24,11 @@ ojEC61OrbEnXw9NlL4C7YBlyLh+87o89U9TJvZ74MS9pSJt2EmFczLzDIpnhfk4N1TBHZDG3Rf2t8aLU
    "ruta": "plugins/engawa.koplugin/engawa_cargando.lua",
    "tam": 6766,
    "sha256": "68b005e434ff49f4240dd472fec4f07786686fb701b7874af92f3e4d1dbd9fa3"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_claude.lua",
+   "tam": 9936,
+   "sha256": "0ceac27aee95acb2960ff0bd5f85cfd057418666f5149c974b3cc5835956649c"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_datos.lua",
@@ -67,6 +71,11 @@ ojEC61OrbEnXw9NlL4C7YBlyLh+87o89U9TJvZ74MS9pSJt2EmFczLzDIpnhfk4N1TBHZDG3Rf2t8aLU
    "sha256": "a7acd24879d6e6cdde11a64ca796ecb586027008ff37e59b8a95f91bfa452060"
   },
   {
+   "ruta": "plugins/engawa.koplugin/engawa_preguntar.lua",
+   "tam": 19577,
+   "sha256": "d062096a73ac588098e9889d685215cfb29fb654214bc21d0838a70748b9b7ab"
+  },
+  {
    "ruta": "plugins/engawa.koplugin/engawa_reposo.lua",
    "tam": 13591,
    "sha256": "b8000b0903e04d753e1d9983e16f247c9de7750831000b135b7896b4c2772ec5"
@@ -83,8 +92,8 @@ ojEC61OrbEnXw9NlL4C7YBlyLh+87o89U9TJvZ74MS9pSJt2EmFczLzDIpnhfk4N1TBHZDG3Rf2t8aLU
   },
   {
    "ruta": "plugins/engawa.koplugin/main.lua",
-   "tam": 30734,
-   "sha256": "5dabd5da829f1907cda3784c2d878cf8f1c0aeb4c8c02eb7471fb67d949e73ca"
+   "tam": 34038,
+   "sha256": "09bfc15ce6ab1ca19c1b5e481a9d61e1ba7ddd64e60716b6e2338fa2444c69c5"
   },
   {
    "ruta": "plugins/engawa.koplugin/lib/libengawa-armhf.so",
@@ -195,6 +204,11 @@ ojEC61OrbEnXw9NlL4C7YBlyLh+87o89U9TJvZ74MS9pSJt2EmFczLzDIpnhfk4N1TBHZDG3Rf2t8aLU
    "ruta": "icons/engawa.calidez.svg",
    "tam": 833,
    "sha256": "083cbe208d0a5474620359a0f4d6ed7a9639d76f42bb270b0f73d743de097368"
+  },
+  {
+   "ruta": "icons/engawa.claude.svg",
+   "tam": 524,
+   "sha256": "b1feeeab3fc652a952583c564d0f834a720b089486abc087b694e1c439a6719c"
   },
   {
    "ruta": "icons/engawa.luz.blanco.svg",
@@ -349,7 +363,7 @@ ojEC61OrbEnXw9NlL4C7YBlyLh+87o89U9TJvZ74MS9pSJt2EmFczLzDIpnhfk4N1TBHZDG3Rf2t8aLU
   {
    "ruta": "plugins/engawa.koplugin/version.txt",
    "tam": 11,
-   "sha256": "431ed872e19d0c8f09c30885475853879ec8b41ee39a62740abadf2870b143f6"
+   "sha256": "73ddb470fa4f7113054fade15b06140395aefd771bdd3a1da67e5fe0e95966a0"
   }
  ]
 }
