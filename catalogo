@@ -1,28 +1,28 @@
-uBqQHdUuw86YBy22lGAXi/5nB15ZAHuaPWSdlc51YlVRGreHOpeTJ8qK3JrHbXYiT8YbKoWqzJfA7Qfo/aQGCA==
+KpV3+r4QPeKDGVQE+/b88uEZzH5uepGnVaOK8fs9KLGqX/Vhppi6370fy1VMdsng0JmG4TCJunyUv8yS7PcLDw==
 {
  "paquete": "engawa-catalogo",
- "serie": 2026122502,
+ "serie": 2026122503,
  "apps": [
   {
    "id": "dibujo",
    "nombre": "Dibujo",
-   "resumen": "Planos a escala con el lápiz y, con Kraft, maquetas de interfaces listas para una IA.",
-   "version": 3,
+   "resumen": "Planos y bocetos a escala con el lápiz.",
+   "version": 4,
    "engawa_min": 2026122303,
    "icono": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- Material Symbols Rounded \"design_services\" (Google, Apache License 2.0) -->\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\" viewBox=\"0 0 960 960\"><g transform=\"translate(0 960)\"><path fill=\"#000000\" d=\"m357-513 90-90-75-75-27 27q-9 9-21 9t-21-9q-9-9-9-21t9-21l27-27-75-74-90 90 192 191Zm346 348 90-91-75-75-27 27q-9 9-21 9t-21-9q-9-9-9-21t9-21l27-27-74-74-90 90 191 192Zm8-615 70 70-70-70ZM150-120q-13 0-21.5-8.5T120-150v-114q0-6 2-11t7-10l185-185-202-202q-14-14-13.5-32t13.5-32l110-112q14-14 32-14t32 14l204 203 178-178q9-9 20-13t22-4q11 0 22 4t20 13l71 71q9 9 13 20t4 22q0 11-4 22t-13 20L645-490l203 203q14 14 14 32t-14 32L737-113q-14 14-32 14t-32-14L471-315 285-129q-5 5-10 7t-11 2H150Zm30-60h70l393-394-70-70-393 394v70Zm428-429-35-35 70 70-35-35Z\"/></g></svg>\n",
-   "blob": "app-dibujo-3.bin",
-   "tam": 184465,
-   "sha256": "9b5cf588318dedb2c0a80c12c0cf8ffb5f51435128cfb8f2d17066ce75db596a",
+   "blob": "app-dibujo-4.bin",
+   "tam": 99102,
+   "sha256": "5a436dd87280f3e1fd2b9ee351fafa4ca9a267d68014d5885e8f100eb448bbcc",
    "ficheros": [
     {
      "ruta": "app.lua",
-     "tam": 259,
-     "sha256": "cd83e9e0d51ce5271720b741e4c7b2aa4eb7ee1a8a4f005314b067728bf37289"
+     "tam": 369,
+     "sha256": "32143bf388b3bc120670b250237e45c8ef02246b44d492908497edfe65998cb6"
     },
     {
      "ruta": "archivo.lua",
-     "tam": 3713,
-     "sha256": "0a751562dffe7eaa6909ba29b06925b6cc7ca6627abe1bf6931aa7f24313760d"
+     "tam": 3794,
+     "sha256": "0db1e2a6c59d36e0481c5a6bf954eab2ebb6af5bd8b78dd2ed1ad998e4e7d89c"
     },
     {
      "ruta": "documento.lua",
@@ -31,23 +31,13 @@ uBqQHdUuw86YBy22lGAXi/5nB15ZAHuaPWSdlc51YlVRGreHOpeTJ8qK3JrHbXYiT8YbKoWqzJfA7Qfo
     },
     {
      "ruta": "ficha.json",
-     "tam": 190,
-     "sha256": "69f5f3db89cc29ef9bc3d45fd231ad321641fe441ad2ccc4489f66ea36647860"
+     "tam": 144,
+     "sha256": "25b08976986b5c6a67febed821352a5885182e01f7f4f3055fed338ab13886b0"
     },
     {
      "ruta": "icono.svg",
      "tam": 824,
      "sha256": "d6eca700fb09206a2a24080c4ae5d3299e216d1e2dad1e183a8b59f5f729f820"
-    },
-    {
-     "ruta": "iconos/boceto.svg",
-     "tam": 362,
-     "sha256": "25bb130a37020ac2bf2050401b4c3cb2635e9862dfa13de1cc319c93040045da"
-    },
-    {
-     "ruta": "iconos/boceto_b.svg",
-     "tam": 362,
-     "sha256": "511d4092fbb3cb05c99d91a636c637ee234a9a874fbd37d47a20eee1ee2fdaba"
     },
     {
      "ruta": "iconos/capas.svg",
@@ -78,16 +68,6 @@ uBqQHdUuw86YBy22lGAXi/5nB15ZAHuaPWSdlc51YlVRGreHOpeTJ8qK3JrHbXYiT8YbKoWqzJfA7Qfo
      "ruta": "iconos/deshacer.svg",
      "tam": 545,
      "sha256": "ff38cf83ac894d0d7d9a26cdcda9f923417a0185069383c9e9fbb8196c3c820d"
-    },
-    {
-     "ruta": "iconos/enlace.svg",
-     "tam": 318,
-     "sha256": "65d8b279018818d1b10e1783b14b6adcdaeaf504a9e7a5925893a3976ff32fa2"
-    },
-    {
-     "ruta": "iconos/enlace_b.svg",
-     "tam": 318,
-     "sha256": "6f9bbb71252a3b484f46d54865cc2edcc8610b7dd336c76345dea7df6c4ab8f6"
     },
     {
      "ruta": "iconos/goma.svg",
@@ -145,16 +125,6 @@ uBqQHdUuw86YBy22lGAXi/5nB15ZAHuaPWSdlc51YlVRGreHOpeTJ8qK3JrHbXYiT8YbKoWqzJfA7Qfo
      "sha256": "abc4b7c43d1000fee6f16bdd1cdbe06f86b2e2dd66d3536731ecefe463d20181"
     },
     {
-     "ruta": "iconos/pieza.svg",
-     "tam": 420,
-     "sha256": "9e6657649edd3e18ac974be87d33b0407a2111e9dbd5d42718ac461de8cee85d"
-    },
-    {
-     "ruta": "iconos/pieza_b.svg",
-     "tam": 420,
-     "sha256": "b9f742bc6efbe1a79320b702d62a3e8e54aad37169f980d5e11eb9f11d3a0147"
-    },
-    {
      "ruta": "iconos/rect.svg",
      "tam": 487,
      "sha256": "ac37e2ccb4d09cb5be5235766ac5bd31b781cd3fafe6643c3380364f87cc6151"
@@ -195,19 +165,182 @@ uBqQHdUuw86YBy22lGAXi/5nB15ZAHuaPWSdlc51YlVRGreHOpeTJ8qK3JrHbXYiT8YbKoWqzJfA7Qfo
      "sha256": "9478283b6277d02f0128f65ea0d6af76d7f0b198a22868a095ce9decb7439a88"
     },
     {
-     "ruta": "maqueta.lua",
-     "tam": 39975,
-     "sha256": "2917e1af9aa341e22bf6a06e3291f462084fca7bbd794e4bbc472097ae6ba051"
+     "ruta": "lienzo.lua",
+     "tam": 27194,
+     "sha256": "855e123861ec83f5936a2853d80123ee613d4f7331ea17b47e140705cf61aaa6"
+    },
+    {
+     "ruta": "pincel.lua",
+     "tam": 4004,
+     "sha256": "588c3a9a884e3a9c2fe736b025b39e3efbb1751a06cf8c904f0076ed50f30dbb"
     },
     {
      "ruta": "pintor.lua",
-     "tam": 7320,
-     "sha256": "514b2ec942936e0ca03d37f521de3fdc19eef09573c8b5c1db1fbc338b0c0dca"
+     "tam": 3788,
+     "sha256": "c79d4c5dbedfcafeb32b20ea5216029191d7edd5755755e90d14a10eec5f49d7"
     },
     {
-     "ruta": "pintor_kraft.lua",
-     "tam": 17597,
-     "sha256": "5c151c8512d54e16a7dab8c9992d8c50b55227d0fc8d69090f2ed0abadfd7f9b"
+     "ruta": "vista.lua",
+     "tam": 20034,
+     "sha256": "32f6e3119bd0524f1e7a2e905649224bfb9aa24e5eb892a64a428e17ad1c43b1"
+    }
+   ]
+  },
+  {
+   "id": "kraft",
+   "nombre": "Kraft",
+   "resumen": "Maquetas de webs y apps con el lápiz, listas para que una IA las entienda y las construya.",
+   "version": 1,
+   "engawa_min": 2026122502,
+   "icono": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\" viewBox=\"0 0 48 48\"><g fill=\"none\" stroke=\"#000000\" stroke-width=\"3.500\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"6\" y=\"7\" width=\"36\" height=\"34\" rx=\"5\"/><path d=\"M6 17h36M18 17v24\"/><rect x=\"25\" y=\"24\" width=\"10\" height=\"9\" rx=\"2\"/></g></svg>\n",
+   "blob": "app-kraft-1.bin",
+   "tam": 175558,
+   "sha256": "b70ac53db252ea5754b2c5111395158daa8219053b55fe1c22bcaba9611ff797",
+   "ficheros": [
+    {
+     "ruta": "app.lua",
+     "tam": 1595,
+     "sha256": "838f9448aa1d0318c12d5577791ee08c20335ec7115e0a715a4b4ece61ff38ff"
+    },
+    {
+     "ruta": "archivo.lua",
+     "tam": 3794,
+     "sha256": "0db1e2a6c59d36e0481c5a6bf954eab2ebb6af5bd8b78dd2ed1ad998e4e7d89c"
+    },
+    {
+     "ruta": "ficha.json",
+     "tam": 193,
+     "sha256": "c05a4888731a3b764741e1c4f425ea1fe9105dff5852cfc7f56b5d351e6c3b66"
+    },
+    {
+     "ruta": "icono.svg",
+     "tam": 361,
+     "sha256": "c288c9135d26463821eca507f53944810e1193c36c37926e73e1ac51d1f1ce1c"
+    },
+    {
+     "ruta": "iconos/boceto.svg",
+     "tam": 362,
+     "sha256": "25bb130a37020ac2bf2050401b4c3cb2635e9862dfa13de1cc319c93040045da"
+    },
+    {
+     "ruta": "iconos/boceto_b.svg",
+     "tam": 362,
+     "sha256": "511d4092fbb3cb05c99d91a636c637ee234a9a874fbd37d47a20eee1ee2fdaba"
+    },
+    {
+     "ruta": "iconos/capas.svg",
+     "tam": 645,
+     "sha256": "d9b0429fef314cb12aa073c035f9c32b0f5ed4a801e9af151f5ea05831c56efe"
+    },
+    {
+     "ruta": "iconos/deshacer.svg",
+     "tam": 545,
+     "sha256": "ff38cf83ac894d0d7d9a26cdcda9f923417a0185069383c9e9fbb8196c3c820d"
+    },
+    {
+     "ruta": "iconos/enlace.svg",
+     "tam": 318,
+     "sha256": "65d8b279018818d1b10e1783b14b6adcdaeaf504a9e7a5925893a3976ff32fa2"
+    },
+    {
+     "ruta": "iconos/enlace_b.svg",
+     "tam": 318,
+     "sha256": "6f9bbb71252a3b484f46d54865cc2edcc8610b7dd336c76345dea7df6c4ab8f6"
+    },
+    {
+     "ruta": "iconos/goma.svg",
+     "tam": 595,
+     "sha256": "8362d896f92b87bbbaa28410775aef446a247758a9472cc1c3fa1360fcfc4a38"
+    },
+    {
+     "ruta": "iconos/goma_b.svg",
+     "tam": 595,
+     "sha256": "74ef0c9d7fa1102229f5ad63ef3fdab47fba6b2bc803234c4446d6b8cc1a21a2"
+    },
+    {
+     "ruta": "iconos/lapiz.svg",
+     "tam": 527,
+     "sha256": "f4324d78dce259310049dff761ee31f0131414e8849dbc6c5e8702eb657466c6"
+    },
+    {
+     "ruta": "iconos/lapiz_b.svg",
+     "tam": 527,
+     "sha256": "ab5d5a8f8aac89540dd76a686d932f711458c4c843f655014518396fe35cb19c"
+    },
+    {
+     "ruta": "iconos/mano.svg",
+     "tam": 990,
+     "sha256": "6109c6def849fe3530891dc3b49d1d07f0c965f76b8a32d85be4183053b18f17"
+    },
+    {
+     "ruta": "iconos/mano_b.svg",
+     "tam": 990,
+     "sha256": "bc1a6cef18d2b2717d15a19255b052951732aa274d0ec085277b0ba66100449e"
+    },
+    {
+     "ruta": "iconos/mas.svg",
+     "tam": 982,
+     "sha256": "64d4551cc3b1f780c0e1bb413704423790d7079457dd71e854a3cbd6e1a69464"
+    },
+    {
+     "ruta": "iconos/menos.svg",
+     "tam": 809,
+     "sha256": "883466441056bc7e89938e1dd9bb03cfb5f13be8b790a602350da90afdb6c056"
+    },
+    {
+     "ruta": "iconos/menu.svg",
+     "tam": 601,
+     "sha256": "abc4b7c43d1000fee6f16bdd1cdbe06f86b2e2dd66d3536731ecefe463d20181"
+    },
+    {
+     "ruta": "iconos/panel.svg",
+     "tam": 326,
+     "sha256": "ecb96edb499535166ec927f007da6633f0a9f6757a4a7fc98f31ba34f771119b"
+    },
+    {
+     "ruta": "iconos/rehacer.svg",
+     "tam": 545,
+     "sha256": "4ecb595074658cf694e860672cb61e1352d77ab805d77ba6c2e8980071c71279"
+    },
+    {
+     "ruta": "iconos/sel.svg",
+     "tam": 466,
+     "sha256": "6e2efd5ceb2f8425a656b623a31628af0a00b72fae4566ba473c75bae1efc0f2"
+    },
+    {
+     "ruta": "iconos/sel_b.svg",
+     "tam": 466,
+     "sha256": "915d32fb905e7b828077aea4576a7098bb5a668d4ffbec9fc83956c110bd6ae1"
+    },
+    {
+     "ruta": "lapiz.lua",
+     "tam": 7877,
+     "sha256": "9478283b6277d02f0128f65ea0d6af76d7f0b198a22868a095ce9decb7439a88"
+    },
+    {
+     "ruta": "lienzo.lua",
+     "tam": 27194,
+     "sha256": "855e123861ec83f5936a2853d80123ee613d4f7331ea17b47e140705cf61aaa6"
+    },
+    {
+     "ruta": "maqueta.lua",
+     "tam": 42132,
+     "sha256": "70e155b1f7a4bc21e742209ba3c7f9ea67f4b4e202d0e518a5e2e694bf3b76db"
+    },
+    {
+     "ruta": "panel.lua",
+     "tam": 11059,
+     "sha256": "b1cc3b9eec1cdad678b5734a2b6e6e87051461d5f4d9336e9bf3d237612172e7"
+    },
+    {
+     "ruta": "pincel.lua",
+     "tam": 4004,
+     "sha256": "588c3a9a884e3a9c2fe736b025b39e3efbb1751a06cf8c904f0076ed50f30dbb"
+    },
+    {
+     "ruta": "pintor.lua",
+     "tam": 22047,
+     "sha256": "99ad176e14da3e14509085a74e7c06aa030b8722637538c8f46bbd765cb7c508"
     },
     {
      "ruta": "trazos.lua",
@@ -216,13 +349,8 @@ uBqQHdUuw86YBy22lGAXi/5nB15ZAHuaPWSdlc51YlVRGreHOpeTJ8qK3JrHbXYiT8YbKoWqzJfA7Qfo
     },
     {
      "ruta": "vista.lua",
-     "tam": 39192,
-     "sha256": "cdb096d7e48296dc1138c696096e7154796e4b6fe5fa2b9e3784916e5fb17d15"
-    },
-    {
-     "ruta": "vista_kraft.lua",
-     "tam": 29673,
-     "sha256": "433a924762712dcd94890eb5cde6d0694a8d181d9dac693fdfedb42246576b39"
+     "tam": 39762,
+     "sha256": "8ad6fdbe504cebf72cdd4da7ce43052bea6c215d5490e2304d0a9496b0829d46"
     }
    ]
   }
