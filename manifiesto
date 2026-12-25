@@ -1,14 +1,15 @@
-DYUm1N7qfYLHEi1Iml9OcHy8nEiLu6tqOnh+1Qyi/AFfGRPMKHv1wicJhPsSrCrvYNkEPB9Uhdai8grQXq0YAw==
+rSiQYnSGZh2nxZ/BJd1EvsBAm/G5hxRjduLd8rPaGzU3d07xLTYrGojGvo5QxGnB7ij+SKLcOqM12Ztn8lxYBg==
 {
  "paquete": "engawa",
- "version": 2026122303,
+ "version": 2026122501,
  "novedades": [
-  "Apps y Tienda: instala apps nuevas por wifi desde la barra de abajo",
-  "Primera app: Dibujo, planos y bocetos a escala con el lápiz"
+  "Kraft, en la app Dibujo: dibuja interfaces a mano y pásaselas a una IA",
+  "Dibujo 2: apoyar la mano ya no corta los trazos (actualízala en Apps)",
+  "Claude: preguntas rápidas para tus maquetas"
  ],
- "blob": "engawa-2026122303.bin",
- "tam": 688390,
- "sha256": "12b5c46a72f0e00d40de9082f26757685b4ad83cb763f7c78f4d8618d7cd2eeb",
+ "blob": "engawa-2026122501.bin",
+ "tam": 688915,
+ "sha256": "72df8fc67e955e89e378100ddfac03878d4498bd196d30564ec4e6150dab43bf",
  "ficheros": [
   {
    "ruta": "plugins/engawa.koplugin/_meta.lua",
@@ -77,8 +78,8 @@ DYUm1N7qfYLHEi1Iml9OcHy8nEiLu6tqOnh+1Qyi/AFfGRPMKHv1wicJhPsSrCrvYNkEPB9Uhdai8grQ
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_preguntar.lua",
-   "tam": 18486,
-   "sha256": "3e6c82b43f66a646142e644b5a0ee07bb94001d2e1f7de74d578bc3d53ac9300"
+   "tam": 19011,
+   "sha256": "9250b71698dc95ee6dfa3dc3d0ad20b30bb0eadcb5e2ffdc96672187457339f0"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_reposo.lua",
@@ -378,7 +379,7 @@ DYUm1N7qfYLHEi1Iml9OcHy8nEiLu6tqOnh+1Qyi/AFfGRPMKHv1wicJhPsSrCrvYNkEPB9Uhdai8grQ
   {
    "ruta": "plugins/engawa.koplugin/version.txt",
    "tam": 11,
-   "sha256": "94e8e8dcd00a36883b6d59388ef654c601b5a35f301c163f1b9e2b82650fed8a"
+   "sha256": "c4a06b24fdc94e6546d50092ff1f93a3432d6aa23da85a04017bdea7af65db48"
   }
  ]
 }

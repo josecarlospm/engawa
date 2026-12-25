@@ -1,18 +1,18 @@
-doirwtCgy/2KKBn0pkkHerYUzKNgT7uxqfS/C3zmLS3FyZGN9lFKcrxqe8WcZRQsfoj0vOci/gos/WmdCCvXDg==
+ePMoiM9zTKEIFGWxvC38pMyKk6ldKp+2vIUxYvJln439JVTOxaF9nPF+VpqhMoTwE/aOTdDxnu1La9slh5UTCw==
 {
  "paquete": "engawa-catalogo",
- "serie": 2026122303,
+ "serie": 2026122501,
  "apps": [
   {
    "id": "dibujo",
    "nombre": "Dibujo",
-   "resumen": "Planos y bocetos a escala con el lápiz: líneas, formas, cotas y capas.",
-   "version": 1,
+   "resumen": "Planos a escala con el lápiz y, con Kraft, maquetas de interfaces listas para una IA.",
+   "version": 2,
    "engawa_min": 2026122303,
    "icono": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- Material Symbols Rounded \"design_services\" (Google, Apache License 2.0) -->\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\" viewBox=\"0 0 960 960\"><g transform=\"translate(0 960)\"><path fill=\"#000000\" d=\"m357-513 90-90-75-75-27 27q-9 9-21 9t-21-9q-9-9-9-21t9-21l27-27-75-74-90 90 192 191Zm346 348 90-91-75-75-27 27q-9 9-21 9t-21-9q-9-9-9-21t9-21l27-27-74-74-90 90 191 192Zm8-615 70 70-70-70ZM150-120q-13 0-21.5-8.5T120-150v-114q0-6 2-11t7-10l185-185-202-202q-14-14-13.5-32t13.5-32l110-112q14-14 32-14t32 14l204 203 178-178q9-9 20-13t22-4q11 0 22 4t20 13l71 71q9 9 13 20t4 22q0 11-4 22t-13 20L645-490l203 203q14 14 14 32t-14 32L737-113q-14 14-32 14t-32-14L471-315 285-129q-5 5-10 7t-11 2H150Zm30-60h70l393-394-70-70-393 394v70Zm428-429-35-35 70 70-35-35Z\"/></g></svg>\n",
-   "blob": "app-dibujo-1.bin",
-   "tam": 84054,
-   "sha256": "4531c98735365dc91d0f57f5ee967dd49ea19453e07b25d81d4b09fcd501811a",
+   "blob": "app-dibujo-2.bin",
+   "tam": 165890,
+   "sha256": "8213bfb4925d7cb37ea9cda9ed2a008a05445c210932869fc1bdc59161ce712d",
    "ficheros": [
     {
      "ruta": "app.lua",
@@ -21,8 +21,8 @@ doirwtCgy/2KKBn0pkkHerYUzKNgT7uxqfS/C3zmLS3FyZGN9lFKcrxqe8WcZRQsfoj0vOci/gos/Wmd
     },
     {
      "ruta": "archivo.lua",
-     "tam": 3234,
-     "sha256": "dd9d36850c319a21f482e8d70fe5603d07fddb7cdd098b407f2967ea99b9e241"
+     "tam": 3713,
+     "sha256": "0a751562dffe7eaa6909ba29b06925b6cc7ca6627abe1bf6931aa7f24313760d"
     },
     {
      "ruta": "documento.lua",
@@ -31,13 +31,23 @@ doirwtCgy/2KKBn0pkkHerYUzKNgT7uxqfS/C3zmLS3FyZGN9lFKcrxqe8WcZRQsfoj0vOci/gos/Wmd
     },
     {
      "ruta": "ficha.json",
-     "tam": 176,
-     "sha256": "5ea410d9123888a9ab52308142534ad83645af60850b27b786bde7ef06ef5e61"
+     "tam": 190,
+     "sha256": "bf8c0d6c681ddbb5477717e1c0fe94817296409568f6991ae16cfae4859814e2"
     },
     {
      "ruta": "icono.svg",
      "tam": 824,
      "sha256": "d6eca700fb09206a2a24080c4ae5d3299e216d1e2dad1e183a8b59f5f729f820"
+    },
+    {
+     "ruta": "iconos/boceto.svg",
+     "tam": 362,
+     "sha256": "25bb130a37020ac2bf2050401b4c3cb2635e9862dfa13de1cc319c93040045da"
+    },
+    {
+     "ruta": "iconos/boceto_b.svg",
+     "tam": 362,
+     "sha256": "511d4092fbb3cb05c99d91a636c637ee234a9a874fbd37d47a20eee1ee2fdaba"
     },
     {
      "ruta": "iconos/capas.svg",
@@ -68,6 +78,16 @@ doirwtCgy/2KKBn0pkkHerYUzKNgT7uxqfS/C3zmLS3FyZGN9lFKcrxqe8WcZRQsfoj0vOci/gos/Wmd
      "ruta": "iconos/deshacer.svg",
      "tam": 545,
      "sha256": "ff38cf83ac894d0d7d9a26cdcda9f923417a0185069383c9e9fbb8196c3c820d"
+    },
+    {
+     "ruta": "iconos/enlace.svg",
+     "tam": 318,
+     "sha256": "65d8b279018818d1b10e1783b14b6adcdaeaf504a9e7a5925893a3976ff32fa2"
+    },
+    {
+     "ruta": "iconos/enlace_b.svg",
+     "tam": 318,
+     "sha256": "6f9bbb71252a3b484f46d54865cc2edcc8610b7dd336c76345dea7df6c4ab8f6"
     },
     {
      "ruta": "iconos/goma.svg",
@@ -125,6 +145,16 @@ doirwtCgy/2KKBn0pkkHerYUzKNgT7uxqfS/C3zmLS3FyZGN9lFKcrxqe8WcZRQsfoj0vOci/gos/Wmd
      "sha256": "abc4b7c43d1000fee6f16bdd1cdbe06f86b2e2dd66d3536731ecefe463d20181"
     },
     {
+     "ruta": "iconos/pieza.svg",
+     "tam": 420,
+     "sha256": "9e6657649edd3e18ac974be87d33b0407a2111e9dbd5d42718ac461de8cee85d"
+    },
+    {
+     "ruta": "iconos/pieza_b.svg",
+     "tam": 420,
+     "sha256": "b9f742bc6efbe1a79320b702d62a3e8e54aad37169f980d5e11eb9f11d3a0147"
+    },
+    {
      "ruta": "iconos/rect.svg",
      "tam": 487,
      "sha256": "ac37e2ccb4d09cb5be5235766ac5bd31b781cd3fafe6643c3380364f87cc6151"
@@ -161,18 +191,38 @@ doirwtCgy/2KKBn0pkkHerYUzKNgT7uxqfS/C3zmLS3FyZGN9lFKcrxqe8WcZRQsfoj0vOci/gos/Wmd
     },
     {
      "ruta": "lapiz.lua",
-     "tam": 4126,
-     "sha256": "189f1bb819d450c3b44de9e4d9f8a20db20f09123af503eeab967e84e67e3465"
+     "tam": 7877,
+     "sha256": "9478283b6277d02f0128f65ea0d6af76d7f0b198a22868a095ce9decb7439a88"
+    },
+    {
+     "ruta": "maqueta.lua",
+     "tam": 29036,
+     "sha256": "4655fef4a09a4f6848b4d9bfbbe2619d0191d990723d21802ddecf46b410dd1c"
     },
     {
      "ruta": "pintor.lua",
-     "tam": 7233,
-     "sha256": "4dd47b57c0b67db19bb82567ed5eadd2b2404850065355e88bc7461a99cd2cc2"
+     "tam": 7320,
+     "sha256": "514b2ec942936e0ca03d37f521de3fdc19eef09573c8b5c1db1fbc338b0c0dca"
+    },
+    {
+     "ruta": "pintor_kraft.lua",
+     "tam": 14094,
+     "sha256": "a086fb70962994cf8175ba8d42d56016f1542c7931275ca6108e3a6342a83972"
+    },
+    {
+     "ruta": "trazos.lua",
+     "tam": 4571,
+     "sha256": "e8422ea09c5dceb36a6bc796a09ffe8d5e32798f97eff9fa2a4c06039339a32d"
     },
     {
      "ruta": "vista.lua",
-     "tam": 37128,
-     "sha256": "f540fabc47c3becd7b929b9a680d7f18b5154c60d449fe202fd0493f5c7404cf"
+     "tam": 38830,
+     "sha256": "bfd92052372ba9c8e9af47e63715ec9829008e2323e7aaeccba87c00cc1d1763"
+    },
+    {
+     "ruta": "vista_kraft.lua",
+     "tam": 25902,
+     "sha256": "137ec5d0cb44f5a8fb347999dbefd6e0214591cd85fdc9985ca4d9deb8cad3ea"
     }
    ]
   }

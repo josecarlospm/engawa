@@ -1,0 +1,3846 @@
+-- Dibujo: planos y bocetos a escala con el lapiz. Ver docs/apps.md.
+local app = ...
+
+return {
+    -- opciones.ruta: dibujo que se abre; si no, el ultimo
+    abrir = function(opciones)
+        return app.cargar("vista"):new{ ruta = opciones.ruta }
+    end,
+}
+--[[
+Los dibujos en el disco: <datos>/<fecha>.json, y las exportaciones en la
+carpeta Dibujos de la memoria del Kindle, a la vista por USB.
+]]
+
+local app = ...
+local D = app.cargar("documento")
+local K = app.cargar("maqueta")
+local json = require("json")
+local lfs = require("libs/libkoreader-lfs")
+
+local F = {}
+
+local function leer(ruta)
+    local f = io.open(ruta, "rb")
+    if not f then return nil end
+    local t = f:read("*a")
+    f:close()
+    return t
+end
+
+-- Entero o nada: un corte a medias no estropea lo que habia
+function F.escribir(ruta, texto)
+    local f = io.open(ruta .. ".tmp", "wb")
+    if not f then return false end
+    local ok = f:write(texto)
+    ok = f:close() and ok
+    return ok and os.rename(ruta .. ".tmp", ruta) and true or false
+end
+
+function F.nueva_ruta()
+    local ruta, n = app.datos .. "/" .. os.date("%Y%m%d-%H%M%S"), 0
+    while lfs.attributes(ruta .. (n > 0 and "-" .. n or "") .. ".json") do n = n + 1 end
+    return ruta .. (n > 0 and "-" .. n or "") .. ".json"
+end
+
+function F.abrir(ruta)
+    local ok, t = pcall(json.decode, leer(ruta) or "")
+    if not ok or type(t) ~= "table" then return nil end
+    return (t.tipo == "kraft" and K or D).de_tabla(t)
+end
+
+function F.guardar(doc, ruta)
+    if not F.escribir(ruta, json.encode(doc:tabla())) then return false end
+    F.escribir(app.datos .. "/ultimo.txt", (ruta:match("[^/]*$")))
+    return true
+end
+
+function F.ultimo()
+    local n = leer(app.datos .. "/ultimo.txt")
+    if n and n:match("^[%w%-]+%.json$") and lfs.attributes(app.datos .. "/" .. n, "mode") == "file" then
+        return app.datos .. "/" .. n
+    end
+end
+
+-- { nombre, ruta, fecha }, el mas reciente primero
+function F.lista()
+    local r = {}
+    for n in lfs.dir(app.datos) do
+        if n:match("^%d[%d%-]*%.json$") then
+            local ruta = app.datos .. "/" .. n
+            local ok, t = pcall(json.decode, leer(ruta) or "")
+            r[#r + 1] = { nombre = ok and type(t) == "table" and type(t.nombre) == "string" and t.nombre or n,
+                          kraft = ok and type(t) == "table" and t.tipo == "kraft", ruta = ruta, fecha = lfs.attributes(ruta, "modification") or 0 }
+        end
+    end
+    table.sort(r, function(a, b) return a.fecha > b.fecha end)
+    return r
+end
+
+-- PNG a tamano real (300 ppp; en Kraft, dos pixeles por cada uno del
+-- aparato), o menos si pasaria de `maximo` pixeles
+function F.png(doc, ruta, maximo)
+    local kraft = doc.tipo == "kraft"
+    local T = app.cargar(kraft and "pintor_kraft" or "pintor")
+    local x0, y0, x1, y1 = doc:limites()
+    if not x0 then return false end
+    x0, y0, x1, y1 = x0 - 5, y0 - 5, x1 + 5, y1 + 5
+    local ppm = math.min(kraft and 2 or 300 / 25.4, maximo / math.max(x1 - x0, y1 - y0))
+    local t = T.nuevo(math.ceil((x1 - x0) * ppm), math.ceil((y1 - y0) * ppm), ppm, x0, y0)
+    t.etiquetas = true  -- los #id de lo escrito a mano, para la IA
+    t:pintar(doc)
+    local ok = pcall(t.bb.writePNG, t.bb, ruta)
+    t:libre()
+    return ok and lfs.attributes(ruta, "mode") == "file"
+end
+
+function F.nombre_fichero(doc)
+    local n = doc.nombre:gsub('[/\\:%*%?"<>|%c]', "_"):gsub("^[%.%s]+", ""):gsub("%s+$", "")
+    return n == "" and "Dibujo" or n
+end
+
+-- Devuelve la carpeta, o nil
+function F.exportar(doc)
+    local ko = require("ffi/util").realpath(require("datastorage"):getDataDir()) or "."
+    local dir = (ko:match("^(.*)/[^/]+$") or ko) .. "/Dibujos"
+    lfs.mkdir(dir)
+    local base = dir .. "/" .. F.nombre_fichero(doc)
+    local ext, texto = ".svg", nil
+    if doc.tipo == "kraft" then ext, texto = ".md", doc:texto() else texto = doc:svg() end
+    if F.escribir(base .. ext, texto) and F.png(doc, base .. ".png", 5000) then return dir end
+end
+
+return F
+--[[
+El dibujo: capas con figuras vectoriales en milimetros de papel, con
+deshacer y rehacer. No sabe nada de pantallas, y se prueba sin KOReader
+(pruebas/dibujo.lua).
+
+Figuras (g = grosor en mm, e = estilo: "c" continua, "d" discontinua,
+"x" eje; c = gris 0-255):
+  { t = "linea", x1, y1, x2, y2 }     { t = "rect", x1, y1, x2, y2 }
+  { t = "circ", x1, y1, r }           { t = "trazo", p = { x, y, k, ... } }
+  { t = "cota", x1, y1, x2, y2, d }   { t = "texto", x1, y1, s, h, w }
+En "trazo", k multiplica el grosor segun la presion. En "cota", d es la
+separacion con signo hasta la linea de cota. En "texto", h es el alto y w
+el ancho, que mide la vista.
+]]
+
+local D = {}
+D.__index = D
+
+local sqrt, abs, min, max, floor = math.sqrt, math.abs, math.min, math.max, math.floor
+D.MAX_DESHACER = 200
+
+function D.nuevo(nombre)
+    return setmetatable({
+        nombre = nombre or "Dibujo", escala = 1, activa = 1,
+        capas = { { n = "Capa 1", v = true, f = {} } },
+        hechas = {}, deshechas = {}, cambios = 0,
+    }, D)
+end
+
+------------------------------------------------------------------
+-- Guardar y abrir
+------------------------------------------------------------------
+function D:tabla()
+    return { formato = 1, nombre = self.nombre, escala = self.escala, activa = self.activa, capas = self.capas }
+end
+
+local function num(v) return type(v) == "number" and v == v and abs(v) < 1e6 end
+local CAMPOS = {
+    linea = { "x1", "y1", "x2", "y2" }, rect = { "x1", "y1", "x2", "y2" }, circ = { "x1", "y1", "r" },
+    cota = { "x1", "y1", "x2", "y2", "d" }, texto = { "x1", "y1", "h", "w" }, trazo = {},
+}
+local function valida(f)
+    if type(f) ~= "table" or not CAMPOS[f.t] or not num(f.g) or not num(f.c) then return false end
+    for _, k in ipairs(CAMPOS[f.t]) do if not num(f[k]) then return false end end
+    if f.t == "texto" then return type(f.s) == "string" end
+    if f.t == "trazo" then
+        if type(f.p) ~= "table" or #f.p < 3 or #f.p % 3 ~= 0 then return false end
+        for _, v in ipairs(f.p) do if not num(v) then return false end end
+    end
+    return true
+end
+
+-- Documento a partir de lo guardado, o nil. Lo que no se entiende se salta.
+function D.de_tabla(t)
+    if type(t) ~= "table" or type(t.capas) ~= "table" or #t.capas == 0 then return nil end
+    local d = D.nuevo(type(t.nombre) == "string" and t.nombre or nil)
+    d.escala = num(t.escala) and t.escala > 0 and t.escala or 1
+    d.capas = {}
+    for i, c in ipairs(t.capas) do
+        if type(c) ~= "table" then return nil end
+        local nueva = { n = type(c.n) == "string" and c.n or "Capa " .. i, v = c.v ~= false, f = {} }
+        for _, f in ipairs(type(c.f) == "table" and c.f or {}) do
+            if valida(f) then nueva.f[#nueva.f + 1] = f end
+        end
+        d.capas[i] = nueva
+    end
+    d.activa = num(t.activa) and max(1, min(#d.capas, floor(t.activa))) or 1
+    return d
+end
+
+------------------------------------------------------------------
+-- Cambios, todos con vuelta atras
+------------------------------------------------------------------
+local function indice(lista, x)
+    for i, v in ipairs(lista) do if v == x then return i end end
+end
+
+local function desplazar(f, dx, dy)
+    if f.t == "trazo" then
+        for i = 1, #f.p, 3 do f.p[i], f.p[i + 1] = f.p[i] + dx, f.p[i + 1] + dy end
+        return
+    end
+    f.x1, f.y1 = f.x1 + dx, f.y1 + dy
+    if f.x2 then f.x2, f.y2 = f.x2 + dx, f.y2 + dy end
+end
+
+local ACCION = {
+    poner = function(o) table.insert(o.capa.f, min(o.i, #o.capa.f + 1), o.fig) end,
+    quitar = function(o) table.remove(o.capa.f, indice(o.capa.f, o.fig)) end,
+    mover = function(o, s) desplazar(o.fig, s * o.dx, s * o.dy) end,
+}
+local CONTRARIA = { poner = "quitar", quitar = "poner", mover = "mover" }
+
+function D:hacer(o)
+    ACCION[o.a](o, 1)
+    self.hechas[#self.hechas + 1] = o
+    if #self.hechas > D.MAX_DESHACER then table.remove(self.hechas, 1) end
+    self.deshechas = {}
+    self.cambios = self.cambios + 1
+end
+
+function D:poner(fig)
+    local capa = self.capas[self.activa]
+    self:hacer{ a = "poner", capa = capa, fig = fig, i = #capa.f + 1 }
+    return fig
+end
+
+function D:quitar(fig)
+    for _, capa in ipairs(self.capas) do
+        local i = indice(capa.f, fig)
+        if i then return self:hacer{ a = "quitar", capa = capa, fig = fig, i = i } end
+    end
+end
+
+function D:mover(fig, dx, dy)
+    if dx ~= 0 or dy ~= 0 then self:hacer{ a = "mover", fig = fig, dx = dx, dy = dy } end
+end
+
+function D:deshacer()
+    local o = table.remove(self.hechas)
+    if not o then return false end
+    ACCION[CONTRARIA[o.a]](o, -1)
+    self.deshechas[#self.deshechas + 1] = o
+    self.cambios = self.cambios + 1
+    return true
+end
+
+function D:rehacer()
+    local o = table.remove(self.deshechas)
+    if not o then return false end
+    ACCION[o.a](o, 1)
+    self.hechas[#self.hechas + 1] = o
+    self.cambios = self.cambios + 1
+    return true
+end
+
+-- Las capas no se deshacen: quitar una vacia el historial
+function D:nueva_capa()
+    table.insert(self.capas, { n = "Capa " .. (#self.capas + 1), v = true, f = {} })
+    self.activa = #self.capas
+    self.cambios = self.cambios + 1
+end
+
+function D:quitar_capa(i)
+    if #self.capas < 2 then return false end
+    table.remove(self.capas, i)
+    if self.activa >= i then self.activa = max(1, self.activa - 1) end
+    self.hechas, self.deshechas = {}, {}
+    self.cambios = self.cambios + 1
+    return true
+end
+
+function D:copia(f)
+    local n = {}
+    for k, v in pairs(f) do n[k] = v end
+    if f.p then n.p = { unpack(f.p) } end
+    return n
+end
+
+------------------------------------------------------------------
+-- Geometria
+------------------------------------------------------------------
+-- Recorre las figuras de las capas visibles; `f(fig, capa)` corta si devuelve algo
+function D:cada(fn, al_reves)
+    local a, b, s = 1, #self.capas, 1
+    if al_reves then a, b, s = b, a, -1 end
+    for i = a, b, s do
+        local capa = self.capas[i]
+        if capa.v then
+            local c, d, e = 1, #capa.f, 1
+            if al_reves then c, d, e = d, c, -1 end
+            for k = c, d, e do
+                local r = fn(capa.f[k], capa)
+                if r ~= nil then return r end
+            end
+        end
+    end
+end
+
+-- Puntos de la linea de cota (ax, ay, bx, by) y su direccion (ux, uy)
+function D.linea_cota(f)
+    local dx, dy = f.x2 - f.x1, f.y2 - f.y1
+    local l = sqrt(dx * dx + dy * dy)
+    if l == 0 then return f.x1, f.y1, f.x2, f.y2, 1, 0, 0 end
+    local ux, uy = dx / l, dy / l
+    local ox, oy = -uy * f.d, ux * f.d
+    return f.x1 + ox, f.y1 + oy, f.x2 + ox, f.y2 + oy, ux, uy, l
+end
+
+-- Caja en mm, con el grosor incluido
+function D.caja(f)
+    local x0, y0, x1, y1
+    if f.t == "trazo" then
+        x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
+        for i = 1, #f.p, 3 do
+            x0, x1 = min(x0, f.p[i]), max(x1, f.p[i])
+            y0, y1 = min(y0, f.p[i + 1]), max(y1, f.p[i + 1])
+        end
+    elseif f.t == "circ" then
+        x0, y0, x1, y1 = f.x1 - f.r, f.y1 - f.r, f.x1 + f.r, f.y1 + f.r
+    elseif f.t == "texto" then
+        x0, y0, x1, y1 = f.x1, f.y1, f.x1 + f.w, f.y1 + f.h * 1.4
+    else
+        x0, x1 = min(f.x1, f.x2), max(f.x1, f.x2)
+        y0, y1 = min(f.y1, f.y2), max(f.y1, f.y2)
+        if f.t == "cota" then
+            local ax, ay, bx, by = D.linea_cota(f)
+            -- Hueco para el numero y las puntas de las lineas de referencia
+            x0, x1 = min(x0, ax, bx, (ax + bx) / 2 - 12) - 2, max(x1, ax, bx, (ax + bx) / 2 + 12) + 2
+            y0, y1 = min(y0, ay, by) - 4, max(y1, ay, by) + 4
+        end
+    end
+    local m = f.g * 1.5
+    return x0 - m, y0 - m, x1 + m, y1 + m
+end
+
+-- Caja de todo lo visible, o nil si no hay nada
+function D:limites()
+    local x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
+    self:cada(function(f)
+        local a, b, c, d = D.caja(f)
+        x0, y0, x1, y1 = min(x0, a), min(y0, b), max(x1, c), max(y1, d)
+    end)
+    if x0 == math.huge then return nil end
+    return x0, y0, x1, y1
+end
+
+local function a_tramo(x, y, xa, ya, xb, yb)
+    local dx, dy = xb - xa, yb - ya
+    local l2 = dx * dx + dy * dy
+    local t = l2 > 0 and max(0, min(1, ((x - xa) * dx + (y - ya) * dy) / l2)) or 0
+    dx, dy = x - xa - t * dx, y - ya - t * dy
+    return sqrt(dx * dx + dy * dy)
+end
+
+function D.distancia(f, x, y)
+    if f.t == "linea" then return a_tramo(x, y, f.x1, f.y1, f.x2, f.y2) end
+    if f.t == "cota" then
+        local ax, ay, bx, by = D.linea_cota(f)
+        return a_tramo(x, y, ax, ay, bx, by)
+    end
+    if f.t == "circ" then return abs(sqrt((x - f.x1) ^ 2 + (y - f.y1) ^ 2) - f.r) end
+    if f.t == "rect" then
+        return min(a_tramo(x, y, f.x1, f.y1, f.x2, f.y1), a_tramo(x, y, f.x2, f.y1, f.x2, f.y2),
+                   a_tramo(x, y, f.x2, f.y2, f.x1, f.y2), a_tramo(x, y, f.x1, f.y2, f.x1, f.y1))
+    end
+    if f.t == "texto" then
+        local dx = max(f.x1 - x, 0, x - f.x1 - f.w)
+        local dy = max(f.y1 - y, 0, y - f.y1 - f.h * 1.4)
+        return sqrt(dx * dx + dy * dy)
+    end
+    local m = math.huge
+    if #f.p == 3 then return a_tramo(x, y, f.p[1], f.p[2], f.p[1], f.p[2]) end
+    for i = 1, #f.p - 3, 3 do m = min(m, a_tramo(x, y, f.p[i], f.p[i + 1], f.p[i + 3], f.p[i + 4])) end
+    return m
+end
+
+-- La figura mas cercana a menos de `radio` mm; a igualdad, la de encima
+function D:tocar(x, y, radio)
+    local mejor, dist = nil, radio
+    self:cada(function(f)
+        local a, b, c, d = D.caja(f)
+        if x >= a - radio and x <= c + radio and y >= b - radio and y <= d + radio then
+            local v = D.distancia(f, x, y)
+            if v < dist then mejor, dist = f, v end
+        end
+    end, true)
+    return mejor
+end
+
+-- Extremo, centro o punto medio mas cercano a menos de `radio`: x, y o nil
+function D:extremo(x, y, radio, salvo)
+    local bx, by, mejor = nil, nil, radio
+    local function ver(px, py)
+        local v = sqrt((px - x) ^ 2 + (py - y) ^ 2)
+        if v < mejor then bx, by, mejor = px, py, v end
+    end
+    self:cada(function(f)
+        if f == salvo then return end
+        if f.t == "linea" then
+            ver(f.x1, f.y1) ver(f.x2, f.y2) ver((f.x1 + f.x2) / 2, (f.y1 + f.y2) / 2)
+        elseif f.t == "rect" then
+            local mx, my = (f.x1 + f.x2) / 2, (f.y1 + f.y2) / 2
+            ver(f.x1, f.y1) ver(f.x2, f.y1) ver(f.x2, f.y2) ver(f.x1, f.y2)
+            ver(mx, f.y1) ver(mx, f.y2) ver(f.x1, my) ver(f.x2, my)
+        elseif f.t == "circ" then
+            ver(f.x1, f.y1) ver(f.x1 + f.r, f.y1) ver(f.x1 - f.r, f.y1) ver(f.x1, f.y1 + f.r) ver(f.x1, f.y1 - f.r)
+        end
+    end)
+    return bx, by
+end
+
+local function redondo(v, paso) return floor(v / paso + 0.5) * paso end
+D.redondo = redondo
+
+-- Punto ajustado. a = { rejilla = mm o nil, extremos, angulo }; (ox, oy) es
+-- el origen de la figura, si ya ha empezado, y `radio` el iman en mm.
+function D:ajustar(x, y, a, radio, ox, oy, salvo)
+    if a.extremos then
+        local ex, ey = self:extremo(x, y, radio, salvo)
+        if ex then return ex, ey, true end
+    end
+    if a.angulo and ox then
+        local dx, dy = x - ox, y - oy
+        local l = sqrt(dx * dx + dy * dy)
+        if l > 0 then
+            local paso = math.pi / 12  -- 15 grados
+            local ang = redondo(math.atan2(dy, dx), paso)
+            l = redondo(l, a.rejilla or 1)
+            return ox + l * math.cos(ang), oy + l * math.sin(ang)
+        end
+    end
+    if a.rejilla then return redondo(x, a.rejilla), redondo(y, a.rejilla) end
+    return x, y
+end
+
+-- La cota se separa hacia el lado contrario al centro del dibujo
+function D:lado_cota(x1, y1, x2, y2, sep)
+    local a, b, c, d = self:limites()
+    if not a then return sep end
+    local lado = -(y2 - y1) * ((a + c) / 2 - (x1 + x2) / 2) + (x2 - x1) * ((b + d) / 2 - (y1 + y2) / 2)
+    return lado > 0 and -sep or sep
+end
+
+-- "140", "12,5": milimetros reales, segun la escala del plano
+function D:medida(mm)
+    local t = ("%.1f"):format(mm * self.escala):gsub("%.0$", ""):gsub("%.", ",")
+    return t
+end
+
+------------------------------------------------------------------
+-- SVG, en milimetros
+------------------------------------------------------------------
+local PATRON = { d = { 3, 1.5 }, x = { 8, 1.5, 1, 1.5 } }
+D.PATRON = PATRON
+
+local function esc(s)
+    return (s:gsub("[%z\1-\8\11\12\14-\31]", ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;"))
+end
+
+function D:svg()
+    local x0, y0, x1, y1 = self:limites()
+    if not x0 then x0, y0, x1, y1 = 0, 0, 100, 100 end
+    x0, y0, x1, y1 = x0 - 5, y0 - 5, x1 + 5, y1 + 5
+    local function n(v) return (("%.3f"):format(v):gsub("%.?0+$", "")) end
+    local r = { ('<svg xmlns="http://www.w3.org/2000/svg" width="%smm" height="%smm" viewBox="%s %s %s %s">'):format(
+        n(x1 - x0), n(y1 - y0), n(x0), n(y0), n(x1 - x0), n(y1 - y0)),
+        "<title>" .. esc(self.nombre) .. "</title>" }
+    for _, capa in ipairs(self.capas) do
+        if capa.v then
+            r[#r + 1] = '<g fill="none" stroke-linecap="round" stroke-linejoin="round" data-capa="' .. esc(capa.n) .. '">'
+            for _, f in ipairs(capa.f) do
+                local color = ("#%02x%02x%02x"):format(f.c, f.c, f.c)
+                local trazo = (' stroke="%s" stroke-width="%s"'):format(color, n(f.g))
+                if PATRON[f.e] then trazo = trazo .. ' stroke-dasharray="' .. table.concat(PATRON[f.e], " ") .. '"' end
+                if f.t == "linea" then
+                    r[#r + 1] = ('<path d="M%s %sL%s %s"%s/>'):format(n(f.x1), n(f.y1), n(f.x2), n(f.y2), trazo)
+                elseif f.t == "rect" then
+                    r[#r + 1] = ('<rect x="%s" y="%s" width="%s" height="%s"%s/>'):format(n(min(f.x1, f.x2)),
+                        n(min(f.y1, f.y2)), n(abs(f.x2 - f.x1)), n(abs(f.y2 - f.y1)), trazo)
+                elseif f.t == "circ" then
+                    r[#r + 1] = ('<circle cx="%s" cy="%s" r="%s"%s/>'):format(n(f.x1), n(f.y1), n(f.r), trazo)
+                elseif f.t == "trazo" then
+                    -- Cada tramo con su grosor, para conservar la presion
+                    if #f.p == 3 then
+                        r[#r + 1] = ('<circle cx="%s" cy="%s" r="%s" fill="%s"/>'):format(n(f.p[1]), n(f.p[2]),
+                            n(f.g * f.p[3] / 2), color)
+                    end
+                    for i = 1, #f.p - 3, 3 do
+                        r[#r + 1] = ('<path d="M%s %sL%s %s" stroke="%s" stroke-width="%s"/>'):format(n(f.p[i]),
+                            n(f.p[i + 1]), n(f.p[i + 3]), n(f.p[i + 4]), color, n(f.g * (f.p[i + 2] + f.p[i + 5]) / 2))
+                    end
+                elseif f.t == "texto" then
+                    r[#r + 1] = ('<text x="%s" y="%s" font-family="sans-serif" font-size="%s" fill="%s">%s</text>'):format(
+                        n(f.x1), n(f.y1 + f.h), n(f.h), color, esc(f.s))
+                elseif f.t == "cota" then
+                    for _, l in ipairs(D.trazos_cota(f)) do
+                        r[#r + 1] = ('<path d="M%s %sL%s %s"%s/>'):format(n(l[1]), n(l[2]), n(l[3]), n(l[4]), trazo)
+                    end
+                    local tx, ty = D.texto_cota(f)
+                    r[#r + 1] = ('<text x="%s" y="%s" font-family="sans-serif" font-size="3" text-anchor="middle" fill="%s" stroke="#ffffff" stroke-width="1" paint-order="stroke">%s</text>'):format(
+                        n(tx), n(ty + 1), color, self:texto_de_cota(f))
+                end
+            end
+            r[#r + 1] = "</g>"
+        end
+    end
+    r[#r + 1] = "</svg>\n"
+    return table.concat(r, "\n")
+end
+
+-- Lineas de una cota: la de medida, las dos de referencia y las flechas
+function D.trazos_cota(f)
+    local ax, ay, bx, by, ux, uy, l = D.linea_cota(f)
+    local s = f.d >= 0 and 1 or -1
+    local nx, ny = -uy * s, ux * s
+    local t = {
+        { ax, ay, bx, by },
+        { f.x1 + nx, f.y1 + ny, ax + nx * 1.5, ay + ny * 1.5 },
+        { f.x2 + nx, f.y2 + ny, bx + nx * 1.5, by + ny * 1.5 },
+    }
+    local fl = min(2.5, l / 3)
+    for _, k in ipairs{ 1, -1 } do
+        t[#t + 1] = { ax, ay, ax + ux * fl - uy * k * fl * 0.3, ay + uy * fl + ux * k * fl * 0.3 }
+        t[#t + 1] = { bx, by, bx - ux * fl - uy * k * fl * 0.3, by - uy * fl + ux * k * fl * 0.3 }
+    end
+    return t
+end
+
+function D.texto_cota(f)
+    local ax, ay, bx, by = D.linea_cota(f)
+    return (ax + bx) / 2, (ay + by) / 2
+end
+
+function D:texto_de_cota(f)
+    local _, _, _, _, _, _, l = D.linea_cota(f)
+    return self:medida(l)
+end
+
+return D
+{
+  "id": "dibujo",
+  "nombre": "Dibujo",
+  "resumen": "Planos a escala con el lápiz y, con Kraft, maquetas de interfaces listas para una IA.",
+  "version": 2,
+  "engawa_min": 2026122303
+}
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "design_services" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="m357-513 90-90-75-75-27 27q-9 9-21 9t-21-9q-9-9-9-21t9-21l27-27-75-74-90 90 192 191Zm346 348 90-91-75-75-27 27q-9 9-21 9t-21-9q-9-9-9-21t9-21l27-27-74-74-90 90 191 192Zm8-615 70 70-70-70ZM150-120q-13 0-21.5-8.5T120-150v-114q0-6 2-11t7-10l185-185-202-202q-14-14-13.5-32t13.5-32l110-112q14-14 32-14t32 14l204 203 178-178q9-9 20-13t22-4q11 0 22 4t20 13l71 71q9 9 13 20t4 22q0 11-4 22t-13 20L645-490l203 203q14 14 14 32t-14 32L737-113q-14 14-32 14t-32-14L471-315 285-129q-5 5-10 7t-11 2H150Zm30-60h70l393-394-70-70-393 394v70Zm428-429-35-35 70 70-35-35Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><g fill="none" stroke="#000000" stroke-width="3.500" stroke-linecap="round" stroke-linejoin="round"><path d="M22 38H9a3 3 0 0 1-3-3V13a3 3 0 0 1 3-3h26a3 3 0 0 1 3 3v5"/><path d="M27 40l1.500-6L40 22.500l4.500 4.500L33 38.500z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><g fill="none" stroke="#FFFFFF" stroke-width="3.500" stroke-linecap="round" stroke-linejoin="round"><path d="M22 38H9a3 3 0 0 1-3-3V13a3 3 0 0 1 3-3h26a3 3 0 0 1 3 3v5"/><path d="M27 40l1.500-6L40 22.500l4.500 4.500L33 38.500z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "layers" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M151-386q-12-8.94-11.5-23.47T152.08-433q8.3-6 18.11-6 9.81 0 17.81 6l292 227 292-227q8.32-6 18.16-6t18.09 5.97q12 8.95 12.38 23.49Q821-395 809-386L517-159q-16.5 13-36.75 13T443-159L151-386Zm292 75L181-515q-23-17.88-23-46.94T181-609l262-204q16.5-13 36.75-13T517-813l262 204q23 17.88 23 46.94T779-515L517-311q-16.5 13-36.75 13T443-311Zm37-47 262-204-262-204-262 204 262 204Zm0-204Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "circle" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M480-80q-82 0-155-31.5t-127.5-86Q143-252 111.5-325T80-480q0-83 31.5-156t86-127Q252-817 325-848.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 82-31.5 155T763-197.5q-54 54.5-127 86T480-80Zm0-60q142 0 241-99.5T820-480q0-142-99-241t-241-99q-141 0-240.5 99T140-480q0 141 99.5 240.5T480-140Zm0-340Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "circle" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#FFFFFF" d="M480-80q-82 0-155-31.5t-127.5-86Q143-252 111.5-325T80-480q0-83 31.5-156t86-127Q252-817 325-848.5T480-880q83 0 156 31.5T763-763q54 54 85.5 127T880-480q0 82-31.5 155T763-197.5q-54 54.5-127 86T480-80Zm0-60q142 0 241-99.5T820-480q0-142-99-241t-241-99q-141 0-240.5 99T140-480q0 141 99.5 240.5T480-140Zm0-340Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "straighten" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M140-240q-24 0-42-18t-18-42v-360q0-23 18-41.5t42-18.5h680q24 0 42 18.5t18 41.5v360q0 24-18 42t-42 18H140Zm0-60h680v-360H690v150q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-150H510v150q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-150H330v150q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-150H140v360Zm160-180Zm180 0Zm180 0Zm-180 0Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "straighten" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#FFFFFF" d="M140-240q-24 0-42-18t-18-42v-360q0-23 18-41.5t42-18.5h680q24 0 42 18.5t18 41.5v360q0 24-18 42t-42 18H140Zm0-60h680v-360H690v150q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-150H510v150q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-150H330v150q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-150H140v360Zm160-180Zm180 0Zm180 0Zm-180 0Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "undo" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M289-200q-13 0-21.5-8.5T259-230q0-13 8.5-21.5T289-260h280q70 0 120.5-46.5T740-422q0-69-50.5-115.5T569-584H274l93 93q9 9 9 21t-9 21q-9 9-21 9t-21-9L181-593q-5-5-7-10t-2-11q0-6 2-11t7-10l144-144q9-9 21-9t21 9q9 9 9 21t-9 21l-93 93h294q95 0 163.5 64T800-422q0 94-68.5 158T568-200H289Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><g fill="none" stroke="#000000" stroke-width="3.500" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="14" width="13" height="20" rx="3"/><path d="M18 24h21M31 15l9 9-9 9"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><g fill="none" stroke="#FFFFFF" stroke-width="3.500" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="14" width="13" height="20" rx="3"/><path d="M18 24h21M31 15l9 9-9 9"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "ink_eraser" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M678-220h173q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H618l60-60Zm-486 60q-5.91 0-11.46-2-5.54-2-10.54-7l-72-75q-18-17-17.5-41.5T97-327l458-498q16-17 40.57-17 24.56 0 41.43 17l205 215q17 17 18 42t-16 42L512-170q-4.55 5-10.24 7.5T490-160H192Zm288-60 324-352-207-217-455 503 64 66h274Zm0-260Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "ink_eraser" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#FFFFFF" d="M678-220h173q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H618l60-60Zm-486 60q-5.91 0-11.46-2-5.54-2-10.54-7l-72-75q-18-17-17.5-41.5T97-327l458-498q16-17 40.57-17 24.56 0 41.43 17l205 215q17 17 18 42t-16 42L512-170q-4.55 5-10.24 7.5T490-160H192Zm288-60 324-352-207-217-455 503 64 66h274Zm0-260Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "edit" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M180-180h44l472-471-44-44-472 471v44Zm-30 60q-13 0-21.5-8.5T120-150v-73q0-12 5-23.5t13-19.5l557-556q8-8 19-12.5t23-4.5q11 0 22 4.5t20 12.5l44 44q9 9 13 20t4 22q0 11-4.5 22.5T823-694L266-138q-8 8-19.5 13t-23.5 5h-73Zm629-617-41-41 41 41Zm-105 64-22-22 44 44-22-22Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "edit" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#FFFFFF" d="M180-180h44l472-471-44-44-472 471v44Zm-30 60q-13 0-21.5-8.5T120-150v-73q0-12 5-23.5t13-19.5l557-556q8-8 19-12.5t23-4.5q11 0 22 4.5t20 12.5l44 44q9 9 13 20t4 22q0 11-4.5 22.5T823-694L266-138q-8 8-19.5 13t-23.5 5h-73Zm629-617-41-41 41 41Zm-105 64-22-22 44 44-22-22Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "pen_size_2" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M212-212q-9-9-9-21t9-21l494-494q8-8 20.5-8.5T748-748q9 9 9 21t-9 21L254-212q-9 9-21 9t-21-9Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "pen_size_2" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#FFFFFF" d="M212-212q-9-9-9-21t9-21l494-494q8-8 20.5-8.5T748-748q9 9 9 21t-9 21L254-212q-9 9-21 9t-21-9Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "pan_tool" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M402-40q-27 0-51.5-12.5T311-88L68-446q-6-9-4-20t10-18q17-15 39.5-19t44.57 13.19L280-397v-413q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v468q0 19-16.5 27t-31.5-3l-126-92 195 288q7 11 17.5 16.5T402-100h288q38 0 64-26t26-64v-580q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v580q0 63-43.5 106.5T690-40H402Zm75.18-880q12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v380q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-380q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62Zm167 40q12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v340q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-340q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62ZM473-290Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "pan_tool" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#FFFFFF" d="M402-40q-27 0-51.5-12.5T311-88L68-446q-6-9-4-20t10-18q17-15 39.5-19t44.57 13.19L280-397v-413q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v468q0 19-16.5 27t-31.5-3l-126-92 195 288q7 11 17.5 16.5T402-100h288q38 0 64-26t26-64v-580q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v580q0 63-43.5 106.5T690-40H402Zm75.18-880q12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v380q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-380q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62Zm167 40q12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v340q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-340q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62ZM473-290Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "zoom_in" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M346-556h-52q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h52v-51q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v51h51q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5h-51v52q0 12.75-8.68 21.37-8.67 8.63-21.5 8.63-12.82 0-21.32-8.63-8.5-8.62-8.5-21.37v-52Zm32 227q-108.16 0-183.08-75Q120-479 120-585t75-181q75-75 181.5-75t181 75Q632-691 632-584.85 632-542 618-502q-14 40-42 75l242 240q9 8.56 9 21.78T818-143q-9 9-22.22 9-13.22 0-21.78-9L533-384q-30 26-69.96 40.5Q423.08-329 378-329Zm-1-60q81.25 0 138.13-57.5Q572-504 572-585t-56.87-138.5Q458.25-781 377-781q-82.08 0-139.54 57.5Q180-666 180-585t57.46 138.5Q294.92-389 377-389Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "zoom_out" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M305-556q-12.75 0-21.37-8.68-8.63-8.67-8.63-21.5 0-12.82 8.63-21.32 8.62-8.5 21.37-8.5h141q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H305Zm73 227q-108.16 0-183.08-75Q120-479 120-585t75-181q75-75 181.5-75t181 75Q632-691 632-584.85 632-542 618-502q-14 40-42 75l242 240q9 8.56 9 21.78T818-143q-9 9-22.22 9-13.22 0-21.78-9L533-384q-30 26-69.96 40.5Q423.08-329 378-329Zm-1-60q81.25 0 138.13-57.5Q572-504 572-585t-56.87-138.5Q458.25-781 377-781q-82.08 0-139.54 57.5Q180-666 180-585t57.46 138.5Q294.92-389 377-389Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "more_vert" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M479.86-160Q460-160 446-174.14t-14-34Q432-228 446.14-242t34-14Q500-256 514-241.86t14 34Q528-188 513.86-174t-34 14Zm0-272Q460-432 446-446.14t-14-34Q432-500 446.14-514t34-14Q500-528 514-513.86t14 34Q528-460 513.86-446t-34 14Zm0-272Q460-704 446-718.14t-14-34Q432-772 446.14-786t34-14Q500-800 514-785.86t14 34Q528-732 513.86-718t-34 14Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><g fill="none" stroke="#000000" stroke-width="3.500" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="15" height="15" rx="3"/><rect x="6" y="27" width="15" height="15" rx="3"/><rect x="27" y="27" width="15" height="15" rx="3"/><path d="M34.500 6v15M27 13.500h15"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><g fill="none" stroke="#FFFFFF" stroke-width="3.500" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="15" height="15" rx="3"/><rect x="6" y="27" width="15" height="15" rx="3"/><rect x="27" y="27" width="15" height="15" rx="3"/><path d="M34.500 6v15M27 13.500h15"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "rectangle" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M140-160q-24.75 0-42.37-17.63Q80-195.25 80-220v-520q0-24.75 17.63-42.38Q115.25-800 140-800h680q24.75 0 42.38 17.62Q880-764.75 880-740v520q0 24.75-17.62 42.37Q844.75-160 820-160H140Zm0-60h680v-520H140v520Zm0 0v-520 520Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "rectangle" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#FFFFFF" d="M140-160q-24.75 0-42.37-17.63Q80-195.25 80-220v-520q0-24.75 17.63-42.38Q115.25-800 140-800h680q24.75 0 42.38 17.62Q880-764.75 880-740v520q0 24.75-17.62 42.37Q844.75-160 820-160H140Zm0-60h680v-520H140v520Zm0 0v-520 520Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "redo" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M686-584H391q-70 0-120.5 46.5T220-422q0 69 50.5 115.5T391-260h280q13 0 21.5 8.5T701-230q0 13-8.5 21.5T671-200H392q-95 0-163.5-64T160-422q0-94 68.5-158T392-644h294l-93-93q-9-9-9-21t9-21q9-9 21-9t21 9l144 144q5 5 7 10t2 11q0 6-2 11t-7 10L635-449q-9 9-21 9t-21-9q-9-9-9-21t9-21l93-93Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "arrow_selector_tool" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="m300-347 109-153h218L300-757v410Zm305 242q-19 9-38 2t-28-26L412-401 294-236q-13 18-33.5 11T240-254v-564q0-19 17-27t32 3l443 348q17 14 9.5 34T713-440H505l124 269q9 19 2 38t-26 28ZM409-500Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "arrow_selector_tool" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#FFFFFF" d="m300-347 109-153h218L300-757v410Zm305 242q-19 9-38 2t-28-26L412-401 294-236q-13 18-33.5 11T240-254v-564q0-19 17-27t32 3l443 348q17 14 9.5 34T713-440H505l124 269q9 19 2 38t-26 28ZM409-500Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "title" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M430-700H250q-20.83 0-35.42-14.62Q200-729.24 200-750.12q0-20.88 14.58-35.38Q229.17-800 250-800h460q20.83 0 35.42 14.62Q760-770.76 760-749.88q0 20.88-14.58 35.38Q730.83-700 710-700H530v490q0 20.83-14.62 35.42Q500.76-160 479.88-160q-20.88 0-35.38-14.58Q430-189.17 430-210v-490Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "title" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#FFFFFF" d="M430-700H250q-20.83 0-35.42-14.62Q200-729.24 200-750.12q0-20.88 14.58-35.38Q229.17-800 250-800h460q20.83 0 35.42 14.62Q760-770.76 760-749.88q0 20.88-14.58 35.38Q730.83-700 710-700H530v490q0 20.83-14.62 35.42Q500.76-160 479.88-160q-20.88 0-35.38-14.58Q430-189.17 430-210v-490Z"/></g></svg>
+--[[
+El lapiz: recibe sus muestras antes que los gestos de KOReader y las pasa
+a la vista en coordenadas de pantalla. Tambien dice cuando un toque del
+dedo puede ser la palma.
+
+El Scribe tiene dos sensores, el del lapiz y el de los dedos, y KOReader
+junta los dos con un solo "contacto actual". Como el nucleo solo dice de
+que contacto habla cuando cambia, con la mano apoyada las coordenadas de
+la palma caian en el lapiz y las del lapiz en el dedo. Aqui se separan en
+el origen, antes de que KOReader las apunte: el sensor de los dedos usa
+siempre codigos ABS_MT_* y el del lapiz no.
+]]
+
+local Device = require("device")
+local UIManager = require("ui/uimanager")
+local time = require("ui/time")
+local ffi = require("ffi")
+local C = ffi.C
+require("ffi/linux_input_h")
+local Input, Screen = Device.input, Device.screen
+
+local LAPIZ, GOMA = 1, 2
+local SALTO = 500    -- px entre dos muestras seguidas: uno suelto es un dato malo
+local ESPERA = 500   -- ms sin lapiz ni palma hasta volver a hacer caso al dedo
+
+local L = { presion = nil, visto = nil }
+
+------------------------------------------------------------------
+-- Eventos crudos
+------------------------------------------------------------------
+local dedos = {}           -- contactos del sensor tactil que siguen apoyados
+local ranura = nil         -- el ultimo que nombro ese sensor
+local de_dedos = false     -- el paquete en curso es suyo
+
+local function es_mt(c) return c >= C.ABS_MT_SLOT and c <= C.ABS_MT_TOOL_Y end
+
+local function lapiz_cerca(inp)
+    local m = inp.pen_slot and inp.ev_slots[inp.pen_slot]
+    return m ~= nil and (m.tool == LAPIZ or m.tool == GOMA)
+end
+
+local function filtrar(inp, ev)
+    if ev.type == C.EV_SYN then
+        if ev.code == C.SYN_REPORT then de_dedos = false end
+        return
+    end
+    if ev.type == C.EV_ABS and es_mt(ev.code) then
+        ranura = ranura or inp.main_finger_slot or 0
+        if ev.code == C.ABS_MT_SLOT then
+            ranura = ev.value
+        elseif not de_dedos then
+            inp:setupSlotData(ranura)  -- no lo dice porque para el no ha cambiado
+        end
+        de_dedos = true
+        if ev.code == C.ABS_MT_TRACKING_ID then
+            -- Contacto nuevo, sin otros y con el lapiz ya lejos: es un dedo
+            if ev.value ~= -1 and next(dedos) == nil
+               and not (L.visto and time.now() - L.visto < time.ms(ESPERA)) then L.palma = false end
+            dedos[ranura] = ev.value ~= -1 or nil
+            if next(dedos) == nil then L.sin_dedos = time.now() end
+        end
+        if next(dedos) ~= nil and lapiz_cerca(inp) then L.palma = true end
+    elseif not de_dedos then
+        if ev.type == C.EV_ABS and ev.code == C.ABS_PRESSURE then L.presion = ev.value end
+        if (ev.type == C.EV_ABS and (ev.code == C.ABS_X or ev.code == C.ABS_Y)
+            or ev.type == C.EV_KEY and ev.code == C.BTN_TOUCH) and lapiz_cerca(inp) then
+            inp:setupSlotData(inp.pen_slot)
+        end
+    end
+end
+
+-- El gancho de KOReader no se puede quitar: se pone una sola vez, aunque la
+-- app se abra muchas, y sin la app delante no hace nada
+local function enganchar()
+    if not Input.registerEventAdjustHook then return end
+    if not Input._engawa_lapiz then
+        local g = {}
+        Input._engawa_lapiz = g
+        Input:registerEventAdjustHook(function(inp, ev) if g.filtrar then g.filtrar(inp, ev) end end)
+    end
+    dedos, ranura, de_dedos = {}, nil, false
+    Input._engawa_lapiz.filtrar = filtrar
+end
+
+-- 0.45 .. 1.4 segun la presion; 1 si el aparato no la da
+function L.fuerza()
+    if not L.presion or L.presion <= 0 then return 1 end
+    return 0.45 + 0.95 * math.min(1, L.presion / 4096) ^ 0.6
+end
+
+-- Las muestras vienen en la orientacion de fabrica
+local function girar(x, y)
+    local m = Screen:getTouchRotation()
+    if m == Screen.DEVICE_ROTATED_CLOCKWISE then return Screen:getWidth() - y, x end
+    if m == Screen.DEVICE_ROTATED_UPSIDE_DOWN then return Screen:getWidth() - x, Screen:getHeight() - y end
+    if m == Screen.DEVICE_ROTATED_COUNTER_CLOCKWISE then return y, Screen:getHeight() - x end
+    return x, y
+end
+
+------------------------------------------------------------------
+-- La vista tiene: encima(), lapiz_admite(x, y), lapiz_baja(x, y, goma),
+-- lapiz_mueve(x, y), lapiz_sube() y lapiz_toca(x, y), para los botones
+------------------------------------------------------------------
+function L.conectar(vista)
+    if not Input.registerStylusCallback or L.vista then return false end
+    enganchar()
+    L.vista, L.anterior, L.abajo = vista, Input.stylus_callback, false
+    -- De quien es el contacto: "dibujo", "boton" o "ajeno" (empezo con otra
+    -- pantalla encima, y es de KOReader)
+    local de
+    local ux, uy, bx, by, dudoso, aviso
+    L.funcion = function(_, m)
+        local v = L.vista
+        if not v then return false end
+        local es_lapiz = m.tool == LAPIZ or m.tool == GOMA
+        if es_lapiz then
+            L.visto = time.now()
+            if next(dedos) ~= nil then L.palma = true end
+        end
+        if not (es_lapiz and m.id ~= nil and m.id ~= -1 and m.x and m.y) then
+            local era = de
+            de, L.abajo = nil, false
+            if era == "dibujo" then
+                v:lapiz_sube()
+            elseif era == "boton" and math.abs(ux - bx) + math.abs(uy - by) < Screen:scaleBySize(24) then
+                -- El toque lo damos nosotros: con la palma apoyada, KOReader
+                -- veria un gesto de dos dedos
+                UIManager:nextTick(function() v:lapiz_toca(bx, by) end)
+            end
+            if era then return era ~= "ajeno" end
+            return es_lapiz and v:encima()  -- en el aire
+        end
+        if de == "ajeno" then return false end
+        local x, y = girar(m.x, m.y)
+        if not de then
+            if not v:encima() then
+                de = "ajeno"
+                return false
+            end
+            ux, uy, bx, by, dudoso = x, y, x, y, nil
+            -- Los trazos no pasan por UIManager: sin esto el Kindle se dormiria
+            if not aviso or time.now() - aviso > time.s(10) then
+                aviso = time.now()
+                UIManager.event_hook:execute("InputEvent")
+            end
+            de = v:lapiz_admite(x, y) and "dibujo" or "boton"
+            if de == "dibujo" then
+                L.abajo = true
+                v:lapiz_baja(x, y, m.tool == GOMA)
+            end
+            return true
+        end
+        if x == ux and y == uy then return true end
+        if math.abs(x - ux) + math.abs(y - uy) > SALTO then
+            -- Si la siguiente muestra confirma el sitio, el lapiz iba deprisa
+            local antes = dudoso
+            dudoso = { x, y }
+            if not antes or math.abs(x - antes[1]) + math.abs(y - antes[2]) > SALTO then return true end
+        end
+        ux, uy, dudoso = x, y, nil
+        if de == "dibujo" then v:lapiz_mueve(x, y) end
+        return true
+    end
+    Input:registerStylusCallback(L.funcion)
+    return true
+end
+
+-- Se devuelve el lapiz a quien lo tuviera
+function L.soltar()
+    if not L.vista then return end
+    if Input.stylus_callback == L.funcion then
+        if L.anterior then Input:registerStylusCallback(L.anterior) else Input:unregisterStylusCallback() end
+    end
+    if Input._engawa_lapiz then Input._engawa_lapiz.filtrar = nil end
+    L.vista, L.anterior, L.funcion, L.abajo, L.palma = nil, nil, nil, false, false
+end
+
+-- El toque puede ser de la mano que sujeta el lapiz: el lapiz esta o estaba
+-- cerca, o ese contacto ya estaba apoyado mientras se escribia
+function L.puede_ser_palma()
+    local ahora, margen = time.now(), time.ms(ESPERA)
+    if L.abajo or L.visto and ahora - L.visto < margen then return true end
+    if not L.palma then return false end
+    if next(dedos) ~= nil or L.sin_dedos and ahora - L.sin_dedos < margen then return true end
+    L.palma = false
+    return false
+end
+
+return L
+--[[
+Kraft: maquetas de interfaces. El documento es una lista plana de piezas
+(pantallas, botones, textos...) en pixeles del aparato que se disena; quien
+va dentro de quien sale de la posicion. No sabe nada de pantallas y se
+prueba sin KOReader (pruebas/kraft.lua).
+
+Pieza: { id, t = tipo, x, y, w, h } y, si hacen falta:
+  s = texto o nombre     e = variante (K.VARIANTES)     n = nota para la IA
+  va = id de la pantalla a la que lleva
+  d = aparato (pantallas)   p = { { x, y, k, ... }, ... } trazos (tinta),
+                            respecto a la esquina de la pieza
+Las piezas no se modifican: cada cambio pone una copia en una lista nueva,
+y deshacer es volver a la lista anterior.
+]]
+
+local app = ...
+local R = app.cargar("trazos")
+
+local K = {}
+K.__index = K
+K.tipo = "kraft"
+K.MAX_DESHACER = 200
+K.PASO = 8
+
+local abs, min, max, floor, huge = math.abs, math.min, math.max, math.floor, math.huge
+
+-- nombre, ancho y alto al ponerla con un toque
+K.TIPOS = {
+    pantalla = { "Pantalla", 390, 844 }, caja = { "Caja", 160, 120 }, titulo = { "Título", 200, 40 },
+    texto = { "Texto", 200, 24 }, boton = { "Botón", 160, 48 }, campo = { "Campo", 240, 48 },
+    imagen = { "Imagen", 160, 120 }, icono = { "Icono", 32, 32 }, casilla = { "Casilla", 160, 24 },
+    interruptor = { "Interruptor", 48, 28 }, lista = { "Lista", 320, 224 }, barra = { "Barra", 390, 56 },
+    pestanas = { "Pestañas", 390, 64 }, separador = { "Separador", 200, 8 }, nota = { "Nota", 160, 96 },
+    tinta = { "A mano", 0, 0 },
+}
+-- Las que se eligen al anadir, en este orden
+K.PALETA = { "boton", "campo", "texto", "titulo", "imagen", "icono", "caja", "lista", "barra", "pestanas",
+             "casilla", "interruptor", "separador", "nota" }
+K.APARATOS = { { "movil", "Móvil", 390, 844 }, { "tableta", "Tableta", 820, 1180 },
+               { "escritorio", "Escritorio", 1440, 900 }, { "kindle", "Kindle Scribe", 620, 827 } }
+-- La primera es la normal
+K.VARIANTES = {
+    boton = { "primario", "secundario" }, casilla = { "sin marcar", "marcada" },
+    interruptor = { "apagado", "encendido" }, texto = { "a la izquierda", "centrado" },
+    titulo = { "a la izquierda", "centrado" },
+}
+-- Con que se suele confundir cada una al dibujarla
+K.PARECIDAS = {
+    boton = { "campo", "caja", "interruptor" }, campo = { "boton", "caja", "texto" },
+    caja = { "imagen", "lista", "campo" }, imagen = { "caja", "icono", "lista" },
+    texto = { "titulo", "separador", "campo" }, titulo = { "texto", "separador", "campo" },
+    separador = { "texto", "titulo" }, icono = { "imagen", "casilla", "boton" },
+    casilla = { "icono", "interruptor", "boton" }, interruptor = { "boton", "casilla", "icono" },
+    barra = { "caja", "campo", "pestanas" }, pestanas = { "barra", "caja", "boton" },
+    lista = { "caja", "imagen" }, nota = { "caja" },
+}
+local CONTIENE = { pantalla = true, caja = true, barra = true, pestanas = true, lista = true }
+
+function K.nuevo(nombre)
+    return setmetatable({ nombre = nombre or "Kraft", nodos = {}, sig = 1, hechas = {}, deshechas = {}, cambios = 0 }, K)
+end
+
+------------------------------------------------------------------
+-- Guardar y abrir
+------------------------------------------------------------------
+function K:tabla()
+    return { formato = 1, tipo = "kraft", nombre = self.nombre, nodos = self.nodos }
+end
+
+local function num(v) return type(v) == "number" and v == v and abs(v) < 1e6 end
+
+local function valida(n)
+    if type(n) ~= "table" or not K.TIPOS[n.t] or not (num(n.id) and n.id >= 1 and n.id % 1 == 0) then return false end
+    if not (num(n.x) and num(n.y) and num(n.w) and num(n.h)) or n.w < 0 or n.h < 0 then return false end
+    for _, k in ipairs{ "s", "e", "n", "d" } do if n[k] ~= nil and type(n[k]) ~= "string" then return false end end
+    if n.t ~= "tinta" then return true end
+    if type(n.p) ~= "table" or #n.p == 0 then return false end
+    for _, p in ipairs(n.p) do
+        if type(p) ~= "table" or #p < 3 or #p % 3 ~= 0 then return false end
+        for _, v in ipairs(p) do if not num(v) then return false end end
+    end
+    return true
+end
+
+function K.de_tabla(t)
+    if type(t) ~= "table" or type(t.nodos) ~= "table" then return nil end
+    local d = K.nuevo(type(t.nombre) == "string" and t.nombre or nil)
+    local por_id = {}
+    for _, n in ipairs(t.nodos) do
+        if valida(n) and not por_id[n.id] then
+            por_id[n.id] = n
+            d.nodos[#d.nodos + 1] = n
+            d.sig = max(d.sig, n.id + 1)
+        end
+    end
+    for _, n in ipairs(d.nodos) do
+        if n.va ~= nil and not (por_id[n.va] and por_id[n.va].t == "pantalla") then n.va = nil end
+    end
+    return d
+end
+
+------------------------------------------------------------------
+-- Cambios
+------------------------------------------------------------------
+-- Todo lo que se cambie dentro de `fn` se deshace de una vez
+function K:lote(fn)
+    local antes = self.nodos
+    local r, r2 = fn()
+    if self.nodos ~= antes then
+        self.hechas[#self.hechas + 1] = antes
+        if #self.hechas > K.MAX_DESHACER then table.remove(self.hechas, 1) end
+        self.deshechas = {}
+        self.cambios = self.cambios + 1
+    end
+    return r, r2
+end
+
+local function pasar(self, de, a)
+    local l = table.remove(self[de])
+    if not l then return false end
+    table.insert(self[a], self.nodos)
+    self.nodos = l
+    self.cambios = self.cambios + 1
+    return true
+end
+function K:deshacer() return pasar(self, "hechas", "deshechas") end
+function K:rehacer() return pasar(self, "deshechas", "hechas") end
+
+function K:nodo(id)
+    for _, n in ipairs(self.nodos) do if n.id == id then return n end end
+end
+
+-- Lista nueva: fn(n) da la pieza que queda, o nil para quitarla
+local function filtrar(self, fn)
+    local l = {}
+    for _, n in ipairs(self.nodos) do l[#l + 1] = fn(n) end
+    self.nodos = l
+end
+
+local function con(n, campos)
+    local c = {}
+    for k, v in pairs(n) do c[k] = v end
+    for k, v in pairs(campos) do if v == false then c[k] = nil else c[k] = v end end
+    return c
+end
+
+-- Sin apuntar en el historial: para usar dentro de lote
+local function anadir(self, n)
+    n.id = self.sig
+    self.sig = self.sig + 1
+    local l = {}
+    for i, v in ipairs(self.nodos) do l[i] = v end
+    l[#l + 1] = n
+    self.nodos = l
+    return n
+end
+local function poner_campos(self, id, campos)
+    local r
+    filtrar(self, function(n)
+        if n.id ~= id then return n end
+        r = con(n, campos)
+        return r
+    end)
+    return r
+end
+local function borrar(self, ids)
+    filtrar(self, function(n)
+        if ids[n.id] then return nil end
+        if n.va and ids[n.va] then return con(n, { va = false }) end
+        return n
+    end)
+end
+
+function K:poner(n) return self:lote(function() return anadir(self, n) end) end
+
+-- campos: un `false` quita el campo
+function K:cambiar(id, campos) return self:lote(function() return poner_campos(self, id, campos) end) end
+
+-- Una pantalla se quita con todo; las demas dejan lo que tenian dentro,
+-- salvo lo escrito a mano encima
+function K:quitar(id)
+    local n = self:nodo(id)
+    if not n then return end
+    local ids = { [id] = true }
+    for i in pairs(self:dentro(n)) do
+        if n.t == "pantalla" or (self:nodo(i).t == "tinta" and not CONTIENE[n.t]) then ids[i] = true end
+    end
+    self:lote(function() borrar(self, ids) end)
+end
+
+function K:mover(id, dx, dy)
+    local n = self:nodo(id)
+    if not n or (dx == 0 and dy == 0) then return n end
+    local ids = self:dentro(n)
+    ids[id] = true
+    self:lote(function()
+        filtrar(self, function(v) return ids[v.id] and con(v, { x = v.x + dx, y = v.y + dy }) or v end)
+    end)
+    return self:nodo(id)
+end
+
+-- Copia con lo que tenga dentro. Las pantallas van a la derecha del todo y
+-- lo demas, justo debajo con la misma separacion que tenga por arriba.
+function K:duplicar(id)
+    local n = self:nodo(id)
+    if not n then return end
+    local dx, dy = 0, 0
+    if n.t == "pantalla" then
+        dx = self:hueco_pantalla() - n.x
+    else
+        local sep = huge
+        for _, v in ipairs(self.nodos) do
+            local d = n.y - v.y - v.h
+            if v.t == n.t and v.id ~= id and d >= 0 and abs(v.x - n.x) < 2 then sep = min(sep, d) end
+        end
+        dy = n.h + (sep < 64 and sep or 16)
+    end
+    local ids = self:dentro(n)
+    ids[id] = true
+    return self:lote(function()
+        local r
+        for _, v in ipairs(self.nodos) do
+            if ids[v.id] then
+                local c = anadir(self, con(v, { x = v.x + dx, y = v.y + dy }))
+                if v.id == id then r = c end
+            end
+        end
+        return r
+    end)
+end
+
+-- Otro tipo en el mismo sitio, con las medidas que ese tipo necesita
+function K:cambiar_tipo(id, t)
+    local n = self:nodo(id)
+    if not n or n.t == t then return n end
+    local h, w = n.h, n.w
+    if t == "separador" then
+        if h > w then w = 8 else h = 8 end
+    elseif t == "titulo" then h = 40
+    elseif t == "texto" then h = max(24, K.redondo(h, 24))
+    elseif t == "boton" or t == "campo" then h, w = max(40, min(64, h)), max(48, w)
+    elseif t == "interruptor" then w, h = 48, 28
+    elseif t == "casilla" then h = 24
+    elseif n.t == "separador" then h = max(h, 48) end
+    return self:cambiar(id, { t = t, e = false, w = w, h = h })
+end
+
+function K:hueco_pantalla()
+    local x = nil
+    for _, n in ipairs(self.nodos) do if n.t == "pantalla" then x = max(x or -huge, n.x + n.w) end end
+    return x and math.ceil((x + 64) / 32) * 32 or 0
+end
+
+function K:nueva_pantalla(aparato, x, y)
+    for _, a in ipairs(K.APARATOS) do
+        if a[1] == aparato then
+            local cuantas, arriba = 0, nil
+            for _, n in ipairs(self.nodos) do
+                if n.t == "pantalla" then
+                    cuantas = cuantas + 1
+                    arriba = min(arriba or huge, n.y)
+                    -- No se pisan: si el sitio esta ocupado, a la derecha del todo
+                    if x and x < n.x + n.w + 32 and x + a[3] + 32 > n.x and y < n.y + n.h + 48 and y + a[4] + 48 > n.y then
+                        x = nil
+                    end
+                end
+            end
+            return self:poner{ t = "pantalla", d = aparato, s = "Pantalla " .. (cuantas + 1),
+                               x = x or self:hueco_pantalla(), y = x and y or arriba or 0, w = a[3], h = a[4] }
+        end
+    end
+end
+
+------------------------------------------------------------------
+-- Geometria
+------------------------------------------------------------------
+function K.redondo(v, paso) return floor(v / paso + 0.5) * paso end
+
+local function tiene(n, x, y, m)
+    m = m or 0
+    return x >= n.x - m and x <= n.x + n.w + m and y >= n.y - m and y <= n.y + n.h + m
+end
+local function centro(n) return n.x + n.w / 2, n.y + n.h / 2 end
+
+-- Caja que ocupa al pintarla
+function K.caja(n)
+    local m = n.t == "tinta" and 3 or 2
+    return n.x - m, n.y - (n.t == "pantalla" and 30 or m), n.x + n.w + m, n.y + n.h + m
+end
+
+function K:limites()
+    local x0, y0, x1, y1 = huge, huge, -huge, -huge
+    for _, n in ipairs(self.nodos) do
+        local a, b, c, d = K.caja(n)
+        x0, y0, x1, y1 = min(x0, a), min(y0, b), max(x1, c), max(y1, d)
+    end
+    if x0 == huge then return nil end
+    return x0, y0, x1, y1
+end
+
+-- De la mas grande a la mas pequena, y la tinta encima
+function K:en_orden()
+    if self._de == self.nodos then return self._orden end
+    local l = {}
+    for i, n in ipairs(self.nodos) do
+        l[i] = { n = n, i = i, a = n.t == "pantalla" and huge or n.t == "tinta" and -1 or n.w * n.h }
+    end
+    table.sort(l, function(a, b)
+        if a.a ~= b.a then return a.a > b.a end
+        return a.i < b.i
+    end)
+    for i, v in ipairs(l) do l[i] = v.n end
+    self._de, self._orden = self.nodos, l
+    return l
+end
+
+function K:pantalla_en(x, y)
+    for i = #self.nodos, 1, -1 do
+        local n = self.nodos[i]
+        if n.t == "pantalla" and tiene(n, x, y) then return n end
+    end
+end
+
+-- La mas pequena que contiene el punto; `margen` ayuda con las muy finas.
+-- El segundo valor dice si se ha tocado el rotulo de la pantalla.
+function K:tocar(x, y, margen)
+    local l = self:en_orden()
+    for _, m in ipairs{ 0, margen or 0 } do
+        for i = #l, 1, -1 do
+            if l[i].t ~= "pantalla" and tiene(l[i], x, y, m) then return l[i] end
+        end
+    end
+    for i = #l, 1, -1 do
+        local n = l[i]
+        if n.t == "pantalla" then
+            if x >= n.x and x <= n.x + n.w and y < n.y and y >= n.y - 30 then return n, true end
+            if tiene(n, x, y) then return n, false end
+        end
+    end
+end
+
+-- El boton negro que hay en (x, y), si lo hay: encima se escribe en blanco
+function K:oscuro_en(x, y)
+    for i = #self:en_orden(), 1, -1 do
+        local n = self._orden[i]
+        if n.t ~= "tinta" and tiene(n, x, y) then return n.t == "boton" and n.e ~= "secundario" and n or nil end
+    end
+end
+
+-- { id = true } de lo que hay dentro de `n`
+function K:dentro(n)
+    local r = {}
+    local a = n.w * n.h
+    for _, v in ipairs(self.nodos) do
+        if v.id ~= n.id and v.t ~= "pantalla" and (n.t == "pantalla" or v.w * v.h < a)
+           and (CONTIENE[n.t] or v.t == "tinta") and n.t ~= "tinta" and tiene(n, centro(v)) then r[v.id] = true end
+    end
+    return r
+end
+
+-- Coordenada ajustada en un eje ("x" o "y") y si la atrae algun borde
+local LARGO = { x = "w", y = "h" }
+function K:iman(v, eje, pant, salvo, radio)
+    local mejor, dist, l = nil, radio or 6, LARGO[eje]
+    local function ver(c) if abs(c - v) < dist then mejor, dist = c, abs(c - v) end end
+    if pant then
+        local a, b = pant[eje], pant[eje] + pant[l]
+        ver(a) ver(b) ver(a + 16) ver(b - 16)
+    end
+    for _, n in ipairs(self.nodos) do
+        if n.t ~= "pantalla" and n.t ~= "tinta" and not (salvo and salvo[n.id])
+           and (not pant or tiene(pant, centro(n))) then ver(n[eje]) ver(n[eje] + n[l]) end
+    end
+    if mejor then return mejor, true end
+    local base = pant and pant[eje] or 0
+    return base + K.redondo(v - base, K.PASO), false
+end
+
+-- Caja x0, y0, x1, y1 ajustada por sus cuatro lados, y centrada si casi lo esta
+function K:encajar(x0, y0, x1, y1, salvo)
+    local pant = self:pantalla_en((x0 + x1) / 2, (y0 + y1) / 2)
+    local a, ia = self:iman(x0, "x", pant, salvo)
+    local c, ic = self:iman(x1, "x", pant, salvo)
+    local b, d = self:iman(y0, "y", pant, salvo), self:iman(y1, "y", pant, salvo)
+    if c - a < K.PASO then c = a + K.PASO end
+    if d - b < K.PASO then d = b + K.PASO end
+    if pant and not (ia and ic) then
+        local falta = pant.x + pant.w / 2 - (a + c) / 2
+        if abs(falta) <= 8 then a, c = a + falta, c + falta end
+    end
+    return { x = a, y = b, w = c - a, h = d - b }, pant
+end
+
+-- Donde queda una pieza al soltarla en (x, y), sin cambiar de tamano
+function K:colocar(n, x, y)
+    if n.t == "tinta" then return x, y end
+    if n.t == "pantalla" then return K.redondo(x, 32), K.redondo(y, 32) end
+    local salvo = self:dentro(n)
+    salvo[n.id] = true
+    local pant = self:pantalla_en(x + n.w / 2, y + n.h / 2)
+    local function eje(v, e, l)
+        local a, ia = self:iman(v, e, pant, salvo)
+        if ia then return a end
+        local b, ib = self:iman(v + n[l], e, pant, salvo)
+        if ib then return b - n[l] end
+        if pant and e == "x" and abs(pant.x + pant.w / 2 - v - n.w / 2) < 6 then return pant.x + (pant.w - n.w) / 2 end
+        return a
+    end
+    return eje(x, "x", "w"), eje(y, "y", "h")
+end
+
+------------------------------------------------------------------
+-- Boceto: de los trazos a las piezas
+------------------------------------------------------------------
+local function rect_de(m) return { x = m.x0, y = m.y0, w = m.w, h = m.h } end
+
+-- Que es un rectangulo segun su tamano y donde esta
+function K:clasificar(r)
+    local pant = self:pantalla_en(centro(r))
+    if not pant then
+        if r.w >= 150 and r.h >= 150 then return "pantalla" end
+        return "nota"
+    end
+    for id in pairs(self:dentro{ t = "caja", id = 0, x = r.x, y = r.y, w = r.w, h = r.h }) do
+        if self:nodo(id).t ~= "tinta" then return "caja", pant end
+    end
+    if r.w >= 0.85 * pant.w and r.h <= 110 then
+        if r.y - pant.y <= 48 then return "barra", pant end
+        if pant.y + pant.h - r.y - r.h <= 48 then return "pestanas", pant end
+    end
+    local prop = r.w / r.h
+    if r.w <= 34 and r.h <= 34 then return "casilla", pant end
+    if r.h <= 34 and prop >= 1.4 and r.w <= 68 then return "interruptor", pant end
+    if r.w <= 64 and r.h <= 64 and prop < 1.4 then return "icono", pant end
+    if r.h <= 68 and prop >= 1.4 then return "boton", pant end
+    return "caja", pant
+end
+
+function K:de_rectangulo(m)
+    local r = rect_de(m)
+    local t, pant = self:clasificar(r)
+    if t == "pantalla" then
+        local prop, mejor, dif = r.w / r.h, "movil", huge
+        for _, a in ipairs(K.APARATOS) do
+            local d = abs(math.log(prop / (a[3] / a[4])))
+            if a[1] ~= "kindle" and d < dif then mejor, dif = a[1], d end
+        end
+        return self:nueva_pantalla(mejor, K.redondo(r.x, 32), K.redondo(r.y, 32))
+    end
+    local c = self:encajar(m.x0, m.y0, m.x1, m.y1)
+    if t == "barra" then
+        c = { x = pant.x, y = pant.y, w = pant.w, h = max(48, K.redondo(r.y + r.h - pant.y, 8)) }
+    elseif t == "pestanas" then
+        local h = max(48, K.redondo(pant.y + pant.h - r.y, 8))
+        c = { x = pant.x, y = pant.y + pant.h - h, w = pant.w, h = h }
+    elseif t == "casilla" then c.w, c.h = 24, 24
+    elseif t == "interruptor" then c.w, c.h = 48, 28
+    elseif t == "icono" then c.w = max(24, min(c.w, c.h)) c.h = c.w
+    elseif t == "boton" then c.h = max(40, min(64, K.redondo(r.h, 8))) end
+    c.t = t
+    return anadir(self, c)
+end
+
+function K:de_raya(m, onda)
+    local pant = self:pantalla_en((m.x0 + m.x1) / 2, (m.y0 + m.y1) / 2)
+    local cy = (m.y0 + m.y1) / 2
+    local c = self:encajar(m.x0, cy - 12, m.x1, cy + 12)
+    if not onda and pant and m.w >= 0.9 * pant.w then
+        return anadir(self, { t = "separador", x = c.x, w = c.w, y = K.redondo(cy - pant.y, 8) + pant.y - 4, h = 8 })
+    end
+    if onda and m.h >= 26 then
+        return anadir(self, { t = "titulo", x = c.x, w = c.w, y = K.redondo(cy - 20, 4), h = 40 })
+    end
+    -- Otra linea justo debajo de un texto es el mismo parrafo
+    for _, n in ipairs(self.nodos) do
+        local hueco = cy - n.y - n.h
+        if n.t == "texto" and not n.s and abs(n.x - c.x) <= 20 and hueco > -6 and hueco < 34 then
+            return poner_campos(self, n.id, { h = n.h + 24, w = max(n.w, c.w) })
+        end
+    end
+    c.y = K.redondo(cy - 12, 4)
+    return anadir(self, { t = "texto", x = c.x, w = c.w, y = c.y, h = 24 })
+end
+
+-- Una raya de punta a punta de una caja la convierte en imagen
+function K:tachar_caja(m)
+    local mejor
+    for _, n in ipairs(self:en_orden()) do
+        if (n.t == "caja" or n.t == "boton" or n.t == "icono" or n.t == "imagen" or n.t == "casilla")
+           and tiene(n, (m.x0 + m.x1) / 2, (m.y0 + m.y1) / 2) and m.w >= 0.55 * n.w and m.h >= 0.55 * n.h
+           and m.w <= 1.3 * n.w + 8 and m.h <= 1.3 * n.h + 8 and m.h >= 12 then mejor = n end
+    end
+    if not mejor then return nil end
+    if mejor.t == "imagen" then return mejor end
+    return poner_campos(self, mejor.id, { t = "imagen", e = false })
+end
+
+-- trazos = { { x, y, x, y, ... }, ... }. Devuelve la ultima pieza hecha o
+-- cambiada, y un aviso si algo no se ha entendido.
+function K:boceto(trazos)
+    return self:lote(function()
+        local junto = #trazos > 1 and R.rectangulo_de_varios(trazos)
+        if junto then return self:de_rectangulo(junto) end
+        local ultima, aviso
+        for _, p in ipairs(trazos) do
+            local m = R.medir(p)
+            local f = R.forma(m)
+            local a, b = self:pantalla_en(p[1], p[2]), self:pantalla_en(p[#p - 1], p[#p])
+            local n
+            if f == "toque" then
+                if #trazos == 1 then n = self:tocar(p[1], p[2], 8) end
+            elseif f == "tachon" then
+                local ids, hay = {}, false
+                for _, v in ipairs(self.nodos) do
+                    local w = min(v.x + v.w, m.x1) - max(v.x, m.x0)
+                    local h = min(v.y + v.h, m.y1) - max(v.y, m.y0)
+                    if v.t ~= "pantalla" and w > 0 and h > 0 and (w * h >= 0.4 * v.w * v.h
+                       or v.h <= 48 and w >= 0.5 * v.w) then ids[v.id], hay = true, true end
+                end
+                if hay then
+                    borrar(self, ids)
+                    if ultima and ids[ultima.id] then ultima = nil end
+                else
+                    aviso = "Nada que borrar ahí"
+                end
+            elseif f == "rect" then
+                n = self:de_rectangulo(m)
+            elseif f == "circulo" then
+                local pant = self:pantalla_en((m.x0 + m.x1) / 2, (m.y0 + m.y1) / 2)
+                local lado = max(24, K.redondo((m.w + m.h) / 2, 8))
+                local c = self:encajar(m.x0, m.y0, m.x1, m.y1)
+                if pant then n = anadir(self, { t = "icono", x = c.x, y = c.y, w = lado, h = lado })
+                else aviso = "Dibuja dentro de una pantalla" end
+            elseif a and b and a ~= b then
+                -- De una pieza a otra pantalla: lleva a ella
+                n = poner_campos(self, (self:tocar(p[1], p[2], 8) or a).id, { va = b.id })
+            else
+                if f == "raya_h" or f == "raya_v" or f == "diagonal" then n = self:tachar_caja(m) end
+                if n then -- era media equis
+                elseif not (a or b) then aviso = "Dibuja dentro de una pantalla"
+                elseif f == "raya_h" or f == "onda" then n = self:de_raya(m, f == "onda")
+                elseif f == "raya_v" and m.h >= 40 then
+                    local c = self:encajar(m.x0, m.y0, m.x0 + 8, m.y1)
+                    n = anadir(self, { t = "separador", x = c.x - 4, y = c.y, w = 8, h = c.h })
+                else aviso = "No lo reconozco: prueba con otra forma o con Pieza" end
+            end
+            ultima = n or ultima
+        end
+        return ultima and self:nodo(ultima.id), aviso
+    end)
+end
+
+------------------------------------------------------------------
+-- Para la IA: arbol de pantallas, filas y columnas en texto
+------------------------------------------------------------------
+-- { [id] = { hijos } }, y en [0] lo que esta fuera de las pantallas
+function K:arbol()
+    local r = { [0] = {} }
+    local orden = self:en_orden()
+    for _, n in ipairs(orden) do
+        local cx, cy = centro(n)
+        local padre = 0
+        if n.t ~= "pantalla" then
+            for _, v in ipairs(orden) do
+                if v.id ~= n.id and tiene(v, cx, cy) and v.t ~= "tinta"
+                   and (CONTIENE[v.t] or n.t == "tinta" and v.t ~= "separador")
+                   and (v.t == "pantalla" or n.t == "tinta" or v.w * v.h > n.w * n.h) then padre = v.id end
+            end
+        end
+        r[padre] = r[padre] or {}
+        table.insert(r[padre], n)
+    end
+    return r
+end
+
+-- Parte una lista por los huecos de un eje: { { ... }, { ... } } y la
+-- separacion si es siempre la misma
+local function partir(l, eje)
+    local largo = LARGO[eje]
+    table.sort(l, function(a, b)
+        if a[eje] ~= b[eje] then return a[eje] < b[eje] end
+        return a.id < b.id
+    end)
+    local r, fin, sep = {}, -huge, nil
+    for _, n in ipairs(l) do
+        if #r == 0 or n[eje] >= fin - 3 then
+            if #r > 0 then
+                local s = floor(max(0, n[eje] - fin) + 0.5)
+                if sep == nil then sep = s elseif sep ~= s then sep = false end
+            end
+            r[#r + 1] = {}
+        end
+        table.insert(r[#r], n)
+        fin = max(fin, n[eje] + n[largo])
+    end
+    return r, sep
+end
+
+-- Nodo suelto, o { dir = "columna" | "fila" | "superpuesto", sep, ... }
+function K.repartir(l)
+    if #l == 1 then return l[1] end
+    for _, m in ipairs{ { "y", "columna" }, { "x", "fila" } } do
+        local partes, sep = partir(l, m[1])
+        if #partes > 1 then
+            local g = { dir = m[2], sep = sep }
+            for i, p in ipairs(partes) do g[i] = K.repartir(p) end
+            return g
+        end
+    end
+    local g = { dir = "superpuesto" }
+    for i, n in ipairs(l) do g[i] = n end
+    return g
+end
+
+local function comillas(s) return '"' .. (s:gsub("%s+", " "):gsub('"', "'")) .. '"' end
+local function entero(v) return ("%d"):format(floor(v + 0.5)) end
+
+function K:texto()
+    local arbol = self:arbol()
+    local r = {
+        "# Maqueta de interfaz: " .. self.nombre:gsub("%s+", " "), "",
+        "Hecha a lápiz con Kraft, de Engawa. Es un boceto de baja fidelidad: manda la estructura, no el aspecto.",
+        "",
+        "Cómo leerla:",
+        "- Cada línea es una pieza: tipo #id \"texto\" (variante) x,y ancho×alto. En píxeles del aparato, desde la esquina superior izquierda de su pantalla.",
+        "- La sangría indica qué va dentro de qué. «fila» y «columna» salen de las posiciones; «sep» es la separación.",
+        "- «→ #id» es la pantalla a la que lleva al tocarla.",
+        "- «nota» es una indicación del autor, no texto de la interfaz.",
+        "- «a mano» es escritura a lápiz: su contenido está en la imagen, marcado con el mismo #id.",
+        "- Sin texto entre comillas, el contenido está por decidir.",
+    }
+    local pantallas, flujo = {}, {}
+    for _, n in ipairs(self.nodos) do if n.t == "pantalla" then pantallas[#pantallas + 1] = n end end
+    table.sort(pantallas, function(a, b)
+        if abs(a.y - b.y) > 200 then return a.y < b.y end
+        return a.x < b.x
+    end)
+    local function va(n)
+        local p = n.va and self:nodo(n.va)
+        return p and (" → #%d %s"):format(p.id, comillas(p.s or "Pantalla")) or ""
+    end
+    local escribir
+    local function pieza(n, nivel, ox, oy, donde)
+        local hijos = arbol[n.id] or {}
+        local t = { ("  "):rep(nivel) .. "- " .. K.TIPOS[n.t][1]:lower() .. " #" .. n.id }
+        if n.s then
+            if n.t == "lista" or n.t == "pestanas" then
+                local e = {}
+                for _, v in ipairs(K.elementos(n.s)) do e[#e + 1] = comillas(v) end
+                t[#t + 1] = "[" .. table.concat(e, ", ") .. "]"
+            else
+                t[#t + 1] = comillas(n.s)
+            end
+        end
+        local vs = K.VARIANTES[n.t]
+        if vs and (n.e or n.t ~= "texto" and n.t ~= "titulo") then t[#t + 1] = "(" .. (n.e or vs[1]) .. ")" end
+        if n.t == "texto" and not n.s and n.h >= 48 then t[#t + 1] = ("(%d líneas)"):format(floor(n.h / 24)) end
+        t[#t + 1] = ("%s,%s %s×%s"):format(entero(n.x - ox), entero(n.y - oy), entero(n.w), entero(n.h))
+        local l = table.concat(t, " ") .. va(n)
+        if n.n then l = l .. " · nota: " .. comillas(n.n) end
+        r[#r + 1] = l
+        if n.va then flujo[#flujo + 1] = { n, donde } end
+        if #hijos > 0 then escribir(K.repartir(hijos), nivel + 1, ox, oy, donde) end
+    end
+    escribir = function(g, nivel, ox, oy, donde, raiz)
+        if not g.dir then return pieza(g, nivel, ox, oy, donde) end
+        -- Una columna es lo normal: solo se dice si va dentro de una fila
+        if g.dir ~= "columna" or raiz == false then
+            r[#r + 1] = ("  "):rep(nivel) .. "- " .. g.dir .. (g.sep and " (sep " .. g.sep .. ")" or "") .. ":"
+            nivel = nivel + 1
+        end
+        for i = 1, #g do escribir(g[i], nivel, ox, oy, donde, false) end
+    end
+    for _, p in ipairs(pantallas) do
+        local ap = "Pantalla"
+        for _, a in ipairs(K.APARATOS) do if a[1] == p.d then ap = a[2] end end
+        r[#r + 1] = ""
+        r[#r + 1] = ("## Pantalla #%d %s · %s %s×%s%s"):format(p.id, comillas(p.s or "Pantalla"), ap,
+            entero(p.w), entero(p.h), va(p))
+        if p.n then r[#r + 1] = "nota: " .. comillas(p.n) end
+        r[#r + 1] = ""
+        if p.va then flujo[#flujo + 1] = { p, p } end
+        if arbol[p.id] then escribir(K.repartir(arbol[p.id]), 0, p.x, p.y, p) else r[#r + 1] = "(vacía)" end
+    end
+    local fuera = {}
+    for _, n in ipairs(arbol[0]) do if n.t ~= "pantalla" then fuera[#fuera + 1] = n end end
+    if #fuera > 0 then
+        r[#r + 1] = ""
+        r[#r + 1] = "## Fuera de las pantallas (apuntes)"
+        r[#r + 1] = ""
+        for _, n in ipairs(fuera) do pieza(n, 0, 0, 0) end
+    end
+    if #flujo > 0 then
+        r[#r + 1] = ""
+        r[#r + 1] = "## Navegación"
+        r[#r + 1] = ""
+        for _, f in ipairs(flujo) do
+            local n, p = f[1], f[2]
+            r[#r + 1] = ("- %s%s #%d%s%s"):format(p and p ~= n and (p.s or "Pantalla") .. ": " or "",
+                K.TIPOS[n.t][1]:lower(), n.id, n.s and " " .. comillas(n.s) or "", va(n))
+        end
+    end
+    return table.concat(r, "\n") .. "\n"
+end
+
+-- "Inicio, Buscar, Perfil" -> lista
+function K.elementos(s)
+    local r = {}
+    for v in (s or ""):gmatch("[^,]+") do
+        v = v:gsub("^%s+", ""):gsub("%s+$", "")
+        if v ~= "" then r[#r + 1] = v end
+    end
+    return r
+end
+
+return K
+--[[
+Pinta figuras en un Blitbuffer de 8 bits: el lienzo de la pantalla o la
+imagen que se exporta. `ppm` son pixeles por milimetro y (ox, oy) los
+milimetros de la esquina de arriba a la izquierda.
+]]
+
+local app = ...
+local D = app.cargar("documento")
+local Blitbuffer = require("ffi/blitbuffer")
+local Font = require("ui/font")
+local Screen = require("device").screen
+local TextWidget = require("ui/widget/textwidget")
+local ffi = require("ffi")
+local N, P = app.nativo, app.piezas
+
+local T = {}
+T.__index = T
+
+function T.nuevo(w, h, ppm, ox, oy)
+    local bb = Blitbuffer.new(w, h, Blitbuffer.TYPE_BB8)
+    bb:fill(P.BLANCO)
+    return setmetatable({ bb = bb, w = w, h = h, ppm = ppm, ox = ox or 0, oy = oy or 0 }, T)
+end
+
+function T:libre() if self.bb then self.bb:free() self.bb = nil end end
+function T:px(x, y) return (x - self.ox) * self.ppm, (y - self.oy) * self.ppm end
+function T:mm(x, y) return x / self.ppm + self.ox, y / self.ppm + self.oy end
+
+-- Zona en pixeles { x0, y0, x1, y1 } que ocupa una caja en mm
+function T:zona(x0, y0, x1, y1)
+    local a, b = self:px(x0, y0)
+    local c, d = self:px(x1, y1)
+    return { math.max(0, math.floor(a) - 2), math.max(0, math.floor(b) - 2),
+             math.min(self.w, math.ceil(c) + 3), math.min(self.h, math.ceil(d) + 3) }
+end
+
+local cabe, buf = 0, nil
+local function memoria(n)
+    if n > cabe then
+        cabe = math.max(n, 2 * cabe, 256)
+        buf = ffi.new("double[?]", 3 * cabe)
+    end
+    return buf
+end
+
+-- pts = { x, y, x, y, ... } en mm, todo con el mismo grosor
+function T:linea(pts, g, estilo, gris, z)
+    local r = math.max(0.75, g * self.ppm / 2)
+    local patron = D.PATRON[estilo]
+    if not patron then
+        local n = #pts / 2
+        local b = memoria(n)
+        for i = 0, n - 1 do
+            b[3 * i], b[3 * i + 1] = self:px(pts[2 * i + 1], pts[2 * i + 2])
+            b[3 * i + 2] = r
+        end
+        return N.trazo(self.bb, b, n, gris, z[1], z[2], z[3], z[4])
+    end
+    -- A trozos: el patron sigue de un tramo al siguiente
+    local k, queda = 1, patron[1]
+    for i = 1, #pts - 3, 2 do
+        local xa, ya, xb, yb = pts[i], pts[i + 1], pts[i + 2], pts[i + 3]
+        local l = math.sqrt((xb - xa) ^ 2 + (yb - ya) ^ 2)
+        local s = 0
+        while s < l do
+            local paso = math.min(queda, l - s)
+            if k % 2 == 1 then
+                local b = memoria(2)
+                b[0], b[1] = self:px(xa + (xb - xa) * s / l, ya + (yb - ya) * s / l)
+                b[3], b[4] = self:px(xa + (xb - xa) * (s + paso) / l, ya + (yb - ya) * (s + paso) / l)
+                b[2], b[5] = r, r
+                N.trazo(self.bb, b, 2, gris, z[1], z[2], z[3], z[4])
+            end
+            s, queda = s + paso, queda - paso
+            if queda <= 1e-9 then
+                k = k % #patron + 1
+                queda = patron[k]
+            end
+        end
+    end
+end
+
+-- Tramos i..j de un trazo a mano (en muestras)
+function T:mano(f, i, j, z)
+    local n = j - i + 1
+    local b = memoria(n)
+    for k = 0, n - 1 do
+        local q = 3 * (i + k - 1)
+        b[3 * k], b[3 * k + 1] = self:px(f.p[q + 1], f.p[q + 2])
+        b[3 * k + 2] = math.max(0.75, f.g * f.p[q + 3] * self.ppm / 2)
+    end
+    N.trazo(self.bb, b, n, f.c, z[1], z[2], z[3], z[4])
+end
+
+local escala_letra
+function T.tam_letra(h, ppm)
+    escala_letra = escala_letra or Screen:scaleBySize(1000) / 1000
+    return math.max(4, math.floor(h * ppm / escala_letra + 0.5))
+end
+
+function T.texto(s, h, ppm, gris, letra, ancho)
+    return TextWidget:new{ text = s, face = P.cara(letra or P.LETRA, T.tam_letra(h, ppm)), padding = 0, max_width = ancho,
+                           fgcolor = Blitbuffer.Color8(gris or 0) }
+end
+
+local function vueltas(r_px) return math.max(24, math.min(360, math.floor(r_px * 1.2))) end
+
+function T:figura(doc, f, z)
+    z = z or { 0, 0, self.w, self.h }
+    if f.t == "linea" then
+        self:linea({ f.x1, f.y1, f.x2, f.y2 }, f.g, f.e, f.c, z)
+    elseif f.t == "rect" then
+        self:linea({ f.x1, f.y1, f.x2, f.y1, f.x2, f.y2, f.x1, f.y2, f.x1, f.y1 }, f.g, f.e, f.c, z)
+    elseif f.t == "circ" then
+        local pts, n = {}, vueltas(f.r * self.ppm)
+        for i = 0, n do
+            local a = 2 * math.pi * i / n
+            pts[#pts + 1], pts[#pts + 2] = f.x1 + f.r * math.cos(a), f.y1 + f.r * math.sin(a)
+        end
+        self:linea(pts, f.g, f.e, f.c, z)
+    elseif f.t == "trazo" then
+        self:mano(f, 1, #f.p / 3, z)
+    elseif f.t == "texto" then
+        local tw = T.texto(f.s, f.h, self.ppm, f.c)
+        local x, y = self:px(f.x1, f.y1)
+        self:poner(tw, x, y)
+        tw:free()
+    elseif f.t == "cota" then
+        for _, l in ipairs(D.trazos_cota(f)) do self:linea(l, f.g, "c", f.c, z) end
+        local tw = T.texto(doc:texto_de_cota(f), 3, self.ppm, f.c)
+        local x, y = self:px(D.texto_cota(f))
+        local s = tw:getSize()
+        local m = math.ceil(self.ppm * 0.6)
+        x, y = math.floor(x - s.w / 2), math.floor(y - s.h / 2)
+        self.bb:paintRect(x - m, y, s.w + 2 * m, s.h, P.BLANCO)
+        self:poner(tw, x, y)
+        tw:free()
+    end
+end
+
+function T:poner(tw, x, y)
+    local s = tw:getSize()
+    x, y = math.floor(x), math.floor(y)
+    if x < self.w and y < self.h and x + s.w > 0 and y + s.h > 0 then tw:paintTo(self.bb, x, y) end
+end
+
+-- Puntos, no lineas: el modo rapido de la tinta solo tiene blanco y negro
+function T:rejilla(paso, z)
+    local px = paso * self.ppm
+    while px < 24 do paso, px = paso * 2, px * 2 end
+    local i0, j0 = math.floor((z[1] / self.ppm + self.ox) / paso), math.floor((z[2] / self.ppm + self.oy) / paso)
+    for j = j0, math.ceil((z[4] / self.ppm + self.oy) / paso) do
+        for i = i0, math.ceil((z[3] / self.ppm + self.ox) / paso) do
+            local x, y = self:px(i * paso, j * paso)
+            local r = (i % 5 == 0 and j % 5 == 0) and 2 or 1
+            x, y = math.floor(x) - r, math.floor(y) - r
+            local a, b = math.max(x, z[1]), math.max(y, z[2])
+            local c, d = math.min(x + 2 * r + 1, z[3]), math.min(y + 2 * r + 1, z[4])
+            if c > a and d > b then self.bb:paintRect(a, b, c - a, d - b, Blitbuffer.Color8(0x60)) end
+        end
+    end
+end
+
+-- Vuelve a pintar una zona (o todo). Devuelve la zona pintada, que crece
+-- para no cortar textos: esos no se pueden recortar.
+function T:pintar(doc, z, rejilla, salvo)
+    z = z or { 0, 0, self.w, self.h }
+    local lista, crecer = {}, true
+    while crecer do
+        crecer = false
+        lista = {}
+        doc:cada(function(f)
+            if f == salvo then return end
+            local q = self:zona(D.caja(f))
+            if q[1] < z[3] and q[3] > z[1] and q[2] < z[4] and q[4] > z[2] then
+                lista[#lista + 1] = f
+                if (f.t == "texto" or f.t == "cota")
+                   and (q[1] < z[1] or q[2] < z[2] or q[3] > z[3] or q[4] > z[4]) then
+                    z = { math.min(z[1], q[1]), math.min(z[2], q[2]), math.max(z[3], q[3]), math.max(z[4], q[4]) }
+                    crecer = true
+                end
+            end
+        end)
+    end
+    if z[3] <= z[1] or z[4] <= z[2] then return z end
+    self.bb:paintRect(z[1], z[2], z[3] - z[1], z[4] - z[2], P.BLANCO)
+    if rejilla then self:rejilla(rejilla, z) end
+    for _, f in ipairs(lista) do self:figura(doc, f, z) end
+    return z
+end
+
+return T
+--[[
+Pinta las maquetas de Kraft: como el pintor de Dibujo, pero en pixeles del
+aparato (`ppm` son pixeles de pantalla por cada uno) y con piezas de
+interfaz. Lo que no tiene texto se rellena con barras grises.
+]]
+
+local app = ...
+local K = app.cargar("maqueta")
+local T = app.cargar("pintor")
+local TextBoxWidget = require("ui/widget/textboxwidget")
+local Blitbuffer = require("ffi/blitbuffer")
+local N, P = app.nativo, app.piezas
+
+local PK = setmetatable({}, { __index = T })
+PK.__index = PK
+
+local NEGRO, GRIS, CLARO, BLANCO = 0, 0x66, 0xB4, 0xFF
+local min, max, floor = math.min, math.max, math.floor
+
+function PK.nuevo(...) return setmetatable(T.nuevo(...), PK) end
+
+function PK:todo() return { 0, 0, self.w, self.h } end
+
+-- Rectangulo de borde redondeado: relleno y contorno, cada uno si se da
+function PK:marco(x, y, w, h, r, g, gris, relleno, estilo)
+    r = max(0, min(r, w / 2, h / 2))
+    local z = self:todo()
+    if relleno then
+        local c = Blitbuffer.Color8(relleno)
+        local a, b = self:px(x, y)
+        local e, f = self:px(x + w, y + h)
+        local rp = r * self.ppm
+        local function caja(x0, y0, x1, y1)
+            x0, y0, x1, y1 = max(0, floor(x0 + .5)), max(0, floor(y0 + .5)), min(self.w, floor(x1 + .5)), min(self.h, floor(y1 + .5))
+            if x1 > x0 and y1 > y0 then self.bb:paintRect(x0, y0, x1 - x0, y1 - y0, c) end
+        end
+        caja(a + rp, b, e - rp, f)
+        caja(a, b + rp, e, f - rp)
+        if rp > 1 then
+            local ffi = require("ffi")
+            local p = ffi.new("double[3]")
+            for _, q in ipairs{ { a + rp, b + rp }, { e - rp, b + rp }, { a + rp, f - rp }, { e - rp, f - rp } } do
+                p[0], p[1], p[2] = q[1], q[2], rp
+                N.trazo(self.bb, p, 1, relleno, z[1], z[2], z[3], z[4])
+            end
+        end
+    end
+    if g then
+        local pts = {}
+        local n = r > 0 and 6 or 0
+        for i, q in ipairs{ { x + w - r, y + r }, { x + w - r, y + h - r }, { x + r, y + h - r }, { x + r, y + r } } do
+            for k = 0, n do
+                local a = (i - 2 + (n > 0 and k / n or 0)) * math.pi / 2
+                pts[#pts + 1], pts[#pts + 2] = q[1] + r * math.cos(a), q[2] + r * math.sin(a)
+            end
+        end
+        pts[#pts + 1], pts[#pts + 2] = pts[1], pts[2]
+        self:linea(pts, g, estilo or "c", gris or NEGRO, z)
+    end
+end
+
+function PK:raya(x0, y0, x1, y1, g, gris, estilo) self:linea({ x0, y0, x1, y1 }, g, estilo or "c", gris or NEGRO, self:todo()) end
+
+-- Barra que hace de texto
+function PK:relleno(x, y, w, g, gris) self:raya(x + g / 2, y, max(x + g, x + w - g / 2), y, g, gris or CLARO) end
+
+-- Un renglon, centrado en alto; al = "centro" o nil. Si no cabe, acaba en puntos
+function PK:letra(s, x, y, w, h, tam, gris, negrita, al)
+    local ancho = floor(w * self.ppm)
+    if ancho < 8 then return end
+    if tam * self.ppm < 9 then return self:relleno(x, y + h / 2, min(w, #s * tam * 0.5), tam * 0.4, gris) end
+    local tw = T.texto(s, tam, self.ppm, gris or NEGRO, negrita and P.LETRA_NEGRITA or P.LETRA, ancho)
+    local t = tw:getSize()
+    local a, b = self:px(x, y + h / 2)
+    if al == "centro" then a = a + (ancho - t.w) / 2 end
+    self:poner(tw, a, b - t.h / 2)
+    tw:free()
+    return t.w / self.ppm
+end
+
+-- Varios renglones
+function PK:parrafo(s, x, y, w, h, tam, al, negrita)
+    local ancho, alto = floor(w * self.ppm), floor(h * self.ppm)
+    if tam * self.ppm < 9 or ancho < 20 then return self:letra(s, x, y, w, min(h, tam * 1.5), tam, NEGRO, negrita) end
+    local a, b = self:px(x, y)
+    if a >= self.w or b >= self.h or a + ancho < 0 or b + alto < 0 then return end
+    local cara = P.cara(negrita and P.LETRA_NEGRITA or P.LETRA, T.tam_letra(tam, self.ppm))
+    local tw = TextBoxWidget:new{ text = s, face = cara, width = ancho, alignment = al == "centro" and "center" or "left" }
+    -- Al menos un renglon, y los que quepan
+    local lineas = max(1, floor((alto + 2) / tw:getLineHeight()))
+    if tw:getSize().h > lineas * tw:getLineHeight() then
+        tw:free()
+        tw = TextBoxWidget:new{ text = s, face = cara, width = ancho, height = lineas * tw:getLineHeight(),
+                                height_adjust = true, height_overflow_show_ellipsis = true,
+                                alignment = al == "centro" and "center" or "left" }
+    end
+    tw:paintTo(self.bb, floor(a), floor(b))
+    tw:free()
+end
+
+local function texto(self, n, tam, renglon, negrita, gris)
+    if n.s then
+        return self:parrafo(n.s, n.x, n.y, n.w, n.h, tam, n.e == "centrado" and "centro" or nil, negrita)
+    end
+    if self:escrita(n) then return end
+    local k = max(1, floor(n.h / renglon + 0.1))
+    for i = 1, k do
+        local w = (i == k and k > 1) and n.w * 0.6 or n.w
+        self:relleno(n.e == "centrado" and n.x + (n.w - w) / 2 or n.x, n.y + (i - 0.5) * n.h / k, w, tam * 0.6, gris)
+    end
+end
+
+function PK:escrita(n) return self.escritas and self.escritas[n.id] end
+
+local PINTA = {}
+
+function PINTA:pantalla(n)
+    self:marco(n.x, n.y, n.w, n.h, n.d == "movil" and 14 or 4, 2, NEGRO, BLANCO)
+    self:letra((n.s or "Pantalla") .. "  #" .. n.id, n.x + 4, n.y - 28, n.w - 8, 24, 15, NEGRO, true)
+end
+function PINTA:caja(n) self:marco(n.x, n.y, n.w, n.h, 8, 1.5, NEGRO, BLANCO)
+    if n.s then self:letra(n.s, n.x + 10, n.y + 4, n.w - 20, 24, 14, GRIS) end
+end
+function PINTA:titulo(n) texto(self, n, 26, 40, true, GRIS) end
+function PINTA:texto(n) texto(self, n, 16, 24, false, CLARO) end
+function PINTA:boton(n)
+    local lleno = n.e ~= "secundario"
+    self:marco(n.x, n.y, n.w, n.h, 10, 1.5, NEGRO, lleno and NEGRO or BLANCO)
+    if n.s then
+        self:letra(n.s, n.x + 8, n.y, n.w - 16, n.h, 16, lleno and BLANCO or NEGRO, true, "centro")
+    elseif not self:escrita(n) then
+        local w = min(72, n.w * 0.5)
+        self:relleno(n.x + (n.w - w) / 2, n.y + n.h / 2, w, 8, lleno and BLANCO or GRIS)
+    end
+end
+function PINTA:campo(n)
+    self:marco(n.x, n.y, n.w, n.h, 6, 1.5, NEGRO, BLANCO)
+    if n.s then self:letra(n.s, n.x + 14, n.y, n.w - 24, n.h, 16, GRIS)
+    elseif not self:escrita(n) then
+        self:raya(n.x + 13, n.y + n.h * 0.28, n.x + 13, n.y + n.h * 0.72, 1.5)
+        self:relleno(n.x + 20, n.y + n.h / 2, min(110, n.w * 0.45), 8)
+    end
+end
+function PINTA:imagen(n)
+    self:marco(n.x, n.y, n.w, n.h, 4, 1.5, NEGRO, BLANCO)
+    self:raya(n.x + 1, n.y + 1, n.x + n.w - 1, n.y + n.h - 1, 1, GRIS)
+    self:raya(n.x + n.w - 1, n.y + 1, n.x + 1, n.y + n.h - 1, 1, GRIS)
+    if n.s then
+        local w = min(n.w - 12, #n.s * 8 + 20)
+        self:marco(n.x + (n.w - w) / 2, n.y + n.h / 2 - 13, w, 26, 13, 1, NEGRO, BLANCO)
+        self:letra(n.s, n.x + (n.w - w) / 2 + 6, n.y + n.h / 2 - 13, w - 12, 26, 14, NEGRO, false, "centro")
+    end
+end
+function PINTA:icono(n)
+    local l = min(n.w, n.h)
+    self:marco(n.x + (n.w - l) / 2, n.y + (n.h - l) / 2, l, l, l / 2, 1.5, NEGRO, BLANCO)
+    if n.s then self:letra(n.s, n.x + 2, n.y, n.w - 4, n.h, l * 0.36, NEGRO, false, "centro")
+    else self:marco(n.x + n.w / 2 - l * 0.12, n.y + n.h / 2 - l * 0.12, l * 0.24, l * 0.24, l, nil, nil, NEGRO) end
+end
+function PINTA:casilla(n)
+    local l = min(20, n.h - 2)
+    local y = n.y + (n.h - l) / 2
+    local x = n.x + 1
+    self:marco(x, y, l, l, 4, 1.8, NEGRO, BLANCO)
+    if n.e == "marcada" then
+        self:linea({ x + l * .22, y + l * .52, x + l * .42, y + l * .72, x + l * .78, y + l * .28 }, 2.4, "c", NEGRO, self:todo())
+    end
+    if n.w > l + 24 then
+        if n.s then self:letra(n.s, n.x + l + 10, n.y, n.w - l - 10, n.h, 16)
+        else self:relleno(n.x + l + 10, n.y + n.h / 2, min(120, n.w - l - 10), 8) end
+    end
+end
+function PINTA:interruptor(n)
+    local h, w = min(28, n.h), min(48, n.w)
+    local si = n.e == "encendido"
+    local y = n.y + (n.h - h) / 2
+    self:marco(n.x, y, w, h, h / 2, 1.5, NEGRO, si and NEGRO or BLANCO)
+    self:marco(si and n.x + w - h + 4 or n.x + 4, y + 4, h - 8, h - 8, h, nil, nil, si and BLANCO or NEGRO)
+    if n.s and n.w > w + 20 then self:letra(n.s, n.x + w + 10, n.y, n.w - w - 10, n.h, 16) end
+end
+function PINTA:lista(n)
+    self:marco(n.x, n.y, n.w, n.h, 6, 1.5, NEGRO, BLANCO)
+    local e = K.elementos(n.s)
+    local k = #e > 0 and #e or max(1, floor(n.h / 56 + 0.3))
+    local h = n.h / k
+    for i = 1, k do
+        local y = n.y + (i - 1) * h
+        if i > 1 then self:raya(n.x, y, n.x + n.w, y, 1, GRIS) end
+        local r = min(28, h * 0.6)
+        -- Lleno: hueco, la IA lo toma por una casilla
+        self:marco(n.x + 12, y + (h - r) / 2, r, r, r / 2, nil, nil, CLARO)
+        local x, w = n.x + 24 + r, n.w - 48 - r
+        if e[i] then self:letra(e[i], x, y, w, h, 16) else self:relleno(x, y + h / 2, w * 0.6, 8) end
+        self:linea({ n.x + n.w - 18, y + h / 2 - 5, n.x + n.w - 13, y + h / 2, n.x + n.w - 18, y + h / 2 + 5 }, 1.5, "c", GRIS, self:todo())
+    end
+end
+function PINTA:barra(n)
+    self:marco(n.x, n.y, n.w, n.h, 0, 1.5, NEGRO, BLANCO)
+    if n.s then self:letra(n.s, n.x + 16, n.y, n.w - 32, n.h, 20, NEGRO, true)
+    elseif not self:escrita(n) then self:relleno(n.x + 16, n.y + n.h / 2, min(120, n.w * 0.4), 11, GRIS) end
+end
+function PINTA:pestanas(n)
+    self:marco(n.x, n.y, n.w, n.h, 0, 1.5, NEGRO, BLANCO)
+    local e = K.elementos(n.s)
+    local k = #e > 0 and #e or 4
+    local w = n.w / k
+    for i = 1, k do
+        local x, l = n.x + (i - 1) * w, 20
+        self:marco(x + (w - l) / 2, n.y + n.h * 0.16, l, l, 6, 1.5, NEGRO, i == 1 and NEGRO or BLANCO)
+        if e[i] then self:letra(e[i], x + 2, n.y + n.h * 0.55, w - 4, n.h * 0.4, 12, NEGRO, i == 1, "centro")
+        else self:relleno(x + w * 0.3, n.y + n.h * 0.76, w * 0.4, 6) end
+    end
+end
+function PINTA:separador(n)
+    if n.h > n.w then self:raya(n.x + n.w / 2, n.y, n.x + n.w / 2, n.y + n.h, 1.2)
+    else self:raya(n.x, n.y + n.h / 2, n.x + n.w, n.y + n.h / 2, 1.2) end
+end
+function PINTA:nota(n)
+    self:marco(n.x, n.y, n.w, n.h, 0, 1.2, NEGRO, BLANCO, "d")
+    if n.s then self:parrafo(n.s, n.x + 8, n.y + 6, n.w - 16, n.h - 10, 14) end
+end
+function PINTA:tinta(n, doc)
+    local gris = doc:oscuro_en(n.x + n.w / 2, n.y + n.h / 2) and BLANCO or NEGRO
+    for _, p in ipairs(n.p) do
+        local q = {}
+        for i = 1, #p, 3 do q[i], q[i + 1], q[i + 2] = n.x + p[i], n.y + p[i + 1], p[i + 2] end
+        self:mano({ g = K.TINTA, c = gris, p = q }, 1, #q / 3, self:todo())
+    end
+    if self.etiquetas then
+        local t = "#" .. n.id
+        self:marco(n.x + n.w + 3, n.y - 10, #t * 6.5 + 6, 15, 4, 0.8, NEGRO, BLANCO)
+        self:letra(t, n.x + n.w + 6, n.y - 10, 40, 15, 11, NEGRO)
+    end
+end
+K.TINTA = 1.6
+
+-- Punta de la flecha en (x2, y2)
+function PK:flecha(x1, y1, x2, y2)
+    local dx, dy = x2 - x1, y2 - y1
+    local l = math.sqrt(dx * dx + dy * dy)
+    if l < 1 then return end
+    dx, dy = dx / l, dy / l
+    self:marco(x1 - 4, y1 - 4, 8, 8, 4, nil, nil, NEGRO)
+    self:raya(x1, y1, x2, y2, 2)
+    for _, s in ipairs{ 1, -1 } do
+        self:raya(x2, y2, x2 - 12 * dx - s * 6 * dy, y2 - 12 * dy + s * 6 * dx, 2)
+    end
+end
+
+-- Extremos de la flecha de una pieza a su pantalla: de borde a borde
+function PK.enlace(n, p)
+    local derecha = p.x + p.w / 2 > n.x + n.w / 2
+    local x1 = n.t == "pantalla" and (derecha and n.x + n.w or n.x) or (derecha and n.x + n.w - 6 or n.x + 6)
+    local y1 = n.y + n.h / 2
+    local x2 = derecha and p.x or p.x + p.w
+    if p.x < n.x + n.w and p.x + p.w > n.x then x2 = p.x + p.w / 2 return x1, y1, x2, p.y > n.y and p.y or p.y + p.h end
+    return x1, y1, x2, max(p.y + 24, min(p.y + p.h - 24, y1))
+end
+
+function PK:figura(doc, n)
+    if n.t == "_flecha" then return self:flecha(n.x1, n.y1, n.x2, n.y2) end
+    if n.t == "_marco" then return self:marco(n.x, n.y, n.w, n.h, 0, 1.5, NEGRO, nil, "d") end
+    PINTA[n.t](self, n, doc)
+    -- Tiene una nota para la IA
+    if n.n then self:marco(n.x + n.w - 9, n.y - 5, 14, 14, 7, 1.5, BLANCO, NEGRO) end
+end
+
+-- Una zona se pinta aparte y luego se copia: asi se recortan tambien las letras.
+-- (bb:viewport no sirve: al pintarla de lado a lado se sale de la ventana.)
+function PK:pintar(doc, z, rejilla, salvo)
+    z = z or self:todo()
+    if z[3] <= z[1] or z[4] <= z[2] then return z end
+    local w, h = z[3] - z[1], z[4] - z[2]
+    local entera = w == self.w and h == self.h
+    local v = setmetatable({
+        bb = entera and self.bb or Blitbuffer.new(w, h, Blitbuffer.TYPE_BB8), w = w, h = h,
+        ppm = self.ppm, ox = self.ox + z[1] / self.ppm, oy = self.oy + z[2] / self.ppm, etiquetas = self.etiquetas,
+    }, PK)
+    v.bb:paintRect(0, 0, v.w, v.h, P.BLANCO)
+    -- Lo que lleva algo escrito a mano ya no necesita la barra que hace de texto
+    v.escritas = {}
+    for _, n in ipairs(doc.nodos) do
+        if n.t == "tinta" then
+            for _, m in ipairs(doc.nodos) do if m.t ~= "tinta" and doc:dentro(m)[n.id] then v.escritas[m.id] = true end end
+        end
+    end
+    local flechas = {}
+    for _, n in ipairs(doc:en_orden()) do
+        local q = v:zona(K.caja(n))
+        if q[1] < q[3] and q[2] < q[4] and n ~= salvo then
+            v:figura(doc, n)
+            if n.t == "pantalla" and rejilla then
+                v:rejilla_en(n, rejilla)
+            end
+        end
+        if n.va then flechas[#flechas + 1] = n end
+    end
+    for _, n in ipairs(flechas) do
+        local p = doc:nodo(n.va)
+        if p then v:flecha(PK.enlace(n, p)) end
+    end
+    if not entera then
+        self.bb:blitFrom(v.bb, z[1], z[2], 0, 0, w, h)
+        v.bb:free()
+    end
+    return z
+end
+
+-- Puntos cada 8, contados desde la esquina de la pantalla
+function PK:rejilla_en(n, paso)
+    while paso * self.ppm < 30 do paso = paso * 2 end
+    local gris = Blitbuffer.Color8(0x90)
+    for j = max(1, math.ceil((self.oy - n.y) / paso)), floor((min(n.h - 1, self.oy + self.h / self.ppm - n.y)) / paso) do
+        for i = max(1, math.ceil((self.ox - n.x) / paso)), floor((min(n.w - 1, self.ox + self.w / self.ppm - n.x)) / paso) do
+            local x, y = self:px(n.x + i * paso, n.y + j * paso)
+            self.bb:paintRect(max(0, floor(x)), max(0, floor(y)), 2, 2, gris)
+        end
+    end
+end
+
+return PK
+--[[
+Que forma tiene un trazo a mano: rectangulo, circulo, raya, onda (texto) o
+tachon (borrar). Sin KOReader. Un trazo es { x, y, x, y, ... }.
+]]
+
+local R = {}
+local sqrt, abs, min, max, huge = math.sqrt, math.abs, math.min, math.max, math.huge
+
+function R.medir(p)
+    local m = { x0 = huge, y0 = huge, x1 = -huge, y1 = -huge, largo = 0, p = p }
+    local area = 0
+    for i = 1, #p, 2 do
+        local x, y = p[i], p[i + 1]
+        m.x0, m.x1, m.y0, m.y1 = min(m.x0, x), max(m.x1, x), min(m.y0, y), max(m.y1, y)
+        local j = i + 2 <= #p and i + 2 or 1  -- el area cierra el trazo
+        area = area + x * p[j + 1] - p[j] * y
+        if j > 1 then m.largo = m.largo + sqrt((p[j] - x) ^ 2 + (p[j + 1] - y) ^ 2) end
+    end
+    m.w, m.h, m.area = m.x1 - m.x0, m.y1 - m.y0, abs(area) / 2
+    m.dx, m.dy = p[#p - 1] - p[1], p[#p] - p[2]
+    m.ext = sqrt(m.dx ^ 2 + m.dy ^ 2)
+    return m
+end
+
+-- Veces que el trazo cambia de sentido en x, sin contar el temblor
+local function vueltas(m)
+    local umbral = max(8, 0.3 * m.w)
+    local n, sentido, tope = 0, 0, m.p[1]
+    for i = 3, #m.p, 2 do
+        local x = m.p[i]
+        if sentido == 0 then
+            if abs(x - tope) > umbral then sentido, tope = x > tope and 1 or -1, x end
+        elseif (x - tope) * sentido > 0 then
+            tope = x
+        elseif abs(x - tope) > umbral then
+            n, sentido, tope = n + 1, -sentido, x
+        end
+    end
+    return n
+end
+
+-- Lo que se queda el trazo de las cuatro esquinas de su caja, en proporcion a
+-- ella: 0 en un rectangulo perfecto y 0,21 en un circulo
+local function esquinas(m)
+    local suma = 0
+    for _, e in ipairs{ { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 } } do
+        local cerca = huge
+        for i = 1, #m.p - 3, 2 do
+            local ax, ay = (m.p[i] - m.x0) / m.w - e[1], (m.p[i + 1] - m.y0) / m.h - e[2]
+            local bx, by = (m.p[i + 2] - m.x0) / m.w - e[1], (m.p[i + 3] - m.y0) / m.h - e[2]
+            local dx, dy = bx - ax, by - ay
+            local l2 = dx * dx + dy * dy
+            local t = l2 > 0 and max(0, min(1, -(ax * dx + ay * dy) / l2)) or 0
+            cerca = min(cerca, sqrt((ax + t * dx) ^ 2 + (ay + t * dy) ^ 2))
+        end
+        suma = suma + cerca
+    end
+    return suma / 4
+end
+
+-- "toque", "tachon", "raya_h", "raya_v", "diagonal", "rect", "circulo", "onda" o "abierta"
+function R.forma(m)
+    if m.w < 10 and m.h < 10 then return "toque" end
+    if vueltas(m) >= 4 then return "tachon" end
+    if m.ext >= 0.92 * m.largo then
+        if abs(m.dy) <= 0.3 * abs(m.dx) then return "raya_h" end
+        if abs(m.dx) <= 0.3 * abs(m.dy) then return "raya_v" end
+        return "diagonal"
+    end
+    if m.ext <= 0.22 * (m.w + m.h) and min(m.w, m.h) >= 8 then
+        if m.area >= 0.5 * m.w * m.h then return esquinas(m) < 0.15 and "rect" or "circulo" end
+    end
+    if m.w >= 2.2 * m.h and vueltas(m) <= 1 then return "onda" end
+    return "abierta"
+end
+
+-- Varios trazos que forman entre todos un solo rectangulo (dos eles, cuatro
+-- lados): sus medidas, o nil
+function R.rectangulo_de_varios(trazos)
+    local todo = {}
+    for _, p in ipairs(trazos) do
+        local f = R.forma(R.medir(p))
+        if f == "rect" or f == "circulo" or f == "toque" or f == "tachon" then return nil end
+        for i = 1, #p do todo[#todo + 1] = p[i] end
+    end
+    local m = R.medir(todo)
+    if min(m.w, m.h) < 14 then return nil end
+    local tol = 0.12 * min(m.w, m.h) + 4
+    local fuera, total = 0, 0
+    -- Cada lado se parte en 10: hay que haber pasado por casi todos los trozos
+    local lados = { {}, {}, {}, {} }
+    local function ver(x, y)
+        local ds = { y - m.y0, m.y1 - y, x - m.x0, m.x1 - x }
+        local cerca = false
+        for k = 1, 4 do
+            if ds[k] <= tol then
+                local v = k <= 2 and (x - m.x0) / m.w or (y - m.y0) / m.h
+                lados[k][min(9, math.floor(v * 10))] = true
+                cerca = true
+            end
+        end
+        total = total + 1
+        if not cerca then fuera = fuera + 1 end
+    end
+    local paso = min(m.w, m.h) / 12
+    for _, p in ipairs(trazos) do
+        for i = 1, #p - 3, 2 do
+            local dx, dy = p[i + 2] - p[i], p[i + 3] - p[i + 1]
+            local n = max(1, math.ceil(sqrt(dx * dx + dy * dy) / paso))
+            for k = 0, n - 1 do ver(p[i] + dx * k / n, p[i + 1] + dy * k / n) end
+        end
+    end
+    if fuera > 0.08 * total then return nil end
+    for k = 1, 4 do
+        local n = 0
+        for _ in pairs(lados[k]) do n = n + 1 end
+        if n < 7 then return nil end
+    end
+    return m
+end
+
+return R
+--[[
+Pantalla de Dibujo:
+
+    ┌ ‹ Soporte      ↶ ↷  − 100% +  capas ⋮ (A Claude) ┐  barra de arriba
+    │ (0,3 mm) (Continua) (Negro)  (Rejilla) (Extremos)│  opciones
+    ├──┬───────────────────────────────────────────────┤
+    │↖ │                                               │
+    │✎ │                  lienzo                       │  herramientas
+    │╱ │                                               │  a la izquierda
+    ├──┴───────────────────────────────────────────────┤
+    │ L 140 mm · 0°                          1:1       │  estado
+    └──────────────────────────────────────────────────┘
+
+El lapiz dibuja y los dedos mueven el lienzo (deslizar) y cambian el
+zoom (pellizcar). Mientras se dibuja se pinta directo en la pantalla con
+el refresco rapido, y al parar se repasa la zona con el normal.
+]]
+
+local app = ...
+local D = app.cargar("documento")
+local F = app.cargar("archivo")
+local L = app.cargar("lapiz")
+local T = app.cargar("pintor")
+
+local Blitbuffer = require("ffi/blitbuffer")
+local ButtonDialog = require("ui/widget/buttondialog")
+local CenterContainer = require("ui/widget/container/centercontainer")
+local ConfirmBox = require("ui/widget/confirmbox")
+local Device = require("device")
+local Event = require("ui/event")
+local FrameContainer = require("ui/widget/container/framecontainer")
+local Geom = require("ui/geometry")
+local GestureRange = require("ui/gesturerange")
+local HorizontalGroup = require("ui/widget/horizontalgroup")
+local HorizontalSpan = require("ui/widget/horizontalspan")
+local InfoMessage = require("ui/widget/infomessage")
+local InputContainer = require("ui/widget/container/inputcontainer")
+local InputDialog = require("ui/widget/inputdialog")
+local LeftContainer = require("ui/widget/container/leftcontainer")
+local LineWidget = require("ui/widget/linewidget")
+local TextWidget = require("ui/widget/textwidget")
+local UIManager = require("ui/uimanager")
+local VerticalGroup = require("ui/widget/verticalgroup")
+local VerticalSpan = require("ui/widget/verticalspan")
+local Widget = require("ui/widget/widget")
+local logger = require("logger")
+local time = require("ui/time")
+local P = app.piezas
+local Screen = Device.screen
+local S, cara = P.S, P.cara
+
+local HERRAMIENTAS = {
+    { "sel", "Mover" }, { "lapiz", "Lápiz" }, { "linea", "Línea" }, { "rect", "Rectángulo" },
+    { "circ", "Círculo" }, { "cota", "Cota" }, { "texto", "Texto" }, { "goma", "Goma" }, { "mano", "Desplazar" },
+}
+local NOMBRE = {}
+for _, h in ipairs(HERRAMIENTAS) do NOMBRE[h[1]] = h[2] end
+local GROSORES = { 0.2, 0.3, 0.5, 0.8, 1.2, 2 }
+local ESTILOS = { { "c", "Continua" }, { "d", "Discontinua" }, { "x", "Eje" } }
+local COLORES = { { 0, "Negro" }, { 0x77, "Gris" }, { 0xBB, "Gris claro" }, { 0xFF, "Blanco" } }
+local ZOOMS = { 0.25, 0.5, 1, 2, 4 }
+local ESCALAS = { 1, 2, 5, 10, 20, 50, 100 }
+local REJILLAS = { 1, 2.5, 5, 10 }
+local PPM = 300 / 25.4  -- a 100 %, tamano real en papel
+local AJUSTES = "engawa_app_dibujo"
+
+local function coma(v) return (tostring(v):gsub("%.", ",")) end
+
+-- El hueco del lienzo: solo copia lo ya pintado
+local Hueco = Widget:extend{ vista = nil, w = 0, h = 0 }
+function Hueco:getSize() return Geom:new{ w = self.w, h = self.h } end
+function Hueco:paintTo(bb, x, y)
+    self.dimen = Geom:new{ x = x, y = y, w = self.w, h = self.h }
+    local t = self.vista.t
+    if t and t.bb then bb:blitFrom(t.bb, x, y, 0, 0, self.w, self.h) end
+end
+
+local Vista = InputContainer:extend{
+    name = "engawa_dibujo",
+    -- Lo que cambia en Kraft (vista_kraft.lua)
+    HERRAMIENTAS = HERRAMIENTAS, NOMBRE = NOMBRE, INICIAL = "linea",
+    T = T, PPM = PPM, AJUSTES = AJUSTES,
+    covers_fullscreen = true,
+    ruta = nil,
+}
+
+function Vista:init()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.key_events = { Cerrar = { { Device.input.group.Back } } }
+    local todo = function() return self.dimen end
+    self.ges_events = {
+        Desliza = { GestureRange:new{ ges = "swipe", range = todo } },
+        Abre = { GestureRange:new{ ges = "spread", range = todo } },
+        Pellizca = { GestureRange:new{ ges = "pinch", range = todo } },
+    }
+    self.zoom = 1
+    self._refrescar = function() self:refrescar(true) end
+    self._repasar = function() self:repasar() end
+    self._guardar = function() self:guardar() end
+    self._reconocer = function() self:terminar() end
+    -- La ultima posicion, si el lapiz se para justo cuando tocaba esperar
+    self._alcanzar = function()
+        local g = self.gesto
+        if self.cerrada or not g or not g.ux then return end
+        g.t = nil
+        if self.fig then self:estirar(g.ux, g.uy) else self:arrastrar(g.ux, g.uy) end
+    end
+    self:cargar(self.ruta or F.ultimo())
+    self:construir()
+end
+
+function Vista:leer_opciones()
+    local a = G_reader_settings:readSetting(self.AJUSTES) or {}
+    self.op = {
+        herramienta = self.NOMBRE[a.herramienta] and a.herramienta or self.INICIAL,
+        g = a.g or 0.3, e = a.e or "c", c = a.c or 0, paso = a.paso or 5,
+        rejilla = a.rejilla ~= false, extremos = a.extremos ~= false, angulo = a.angulo == true,
+    }
+end
+
+-- La misma pantalla sirve para dibujos y para maquetas: segun lo que se
+-- abra, cambia de clase. `nuevo` es el documento vacio si no hay ruta.
+function Vista:cargar(ruta, nuevo)
+    local doc = ruta and F.abrir(ruta) or nuevo
+    if ruta and not doc then logger.warn("[dibujo] no se pudo abrir", ruta) end
+    self.doc = doc or D.nuevo("Dibujo " .. os.date("%d-%m"))
+    self.ruta = doc and ruta or F.nueva_ruta()
+    setmetatable(self, self.doc.tipo == "kraft" and app.cargar("vista_kraft") or Vista)
+    if self.t then setmetatable(self.t, self.T) setmetatable(self.previa, self.T) end
+    self:leer_opciones()
+    self.guardado = self.doc.cambios
+    self.selec, self.fig, self.oculta = nil, nil, nil
+end
+
+function Vista:guardar()
+    UIManager:unschedule(self._guardar)
+    if self.doc.cambios == self.guardado then return true end
+    if F.guardar(self.doc, self.ruta) then
+        self.guardado = self.doc.cambios
+        return true
+    end
+    UIManager:show(InfoMessage:new{ text = "No se pudo guardar el dibujo. ¿Queda espacio en el Kindle?" })
+    return false
+end
+
+-- En Kraft, convierte en piezas lo que se acaba de dibujar
+function Vista:terminar() end
+
+-- Tras cada cambio: se guarda solo en cuanto se para un momento
+function Vista:cambiado()
+    UIManager:unschedule(self._guardar)
+    UIManager:scheduleIn(3, self._guardar)
+end
+
+------------------------------------------------------------------
+-- Barras
+------------------------------------------------------------------
+local function icono(nombre) return app.carpeta .. "/iconos/" .. nombre .. ".svg" end
+
+local function boton(nombre, lado, al_tocar)
+    return P.Toque:new{
+        ancho = lado, alto = S(48), al_tocar = al_tocar,
+        CenterContainer:new{ dimen = Geom:new{ w = lado, h = S(48) }, P.icono(icono(nombre), S(24)) },
+    }
+end
+
+local function texto(t, tam, letra, ancho)
+    return TextWidget:new{ text = t, face = cara(letra or P.LETRA, tam), padding = 0, max_width = ancho }
+end
+
+function Vista:barra_arriba(W)
+    local alto, lado = S(48), S(42)
+    local zoom = texto(("%d%%"):format(self.zoom * 100), 15)
+    local claude = P.pildora("A Claude", function() self:a_claude() end, true, S(34), 14)
+    local derecha = HorizontalGroup:new{
+        align = "center",
+        boton("deshacer", lado, function() self:historia("deshacer") end),
+        boton("rehacer", lado, function() self:historia("rehacer") end),
+        boton("menos", lado, function() self:acercar(-1) end),
+        CenterContainer:new{ dimen = Geom:new{ w = S(46), h = alto }, zoom },
+        boton("mas", lado, function() self:acercar(1) end),
+        boton("capas", lado, function() self:capas() end),
+        boton("menu", lado, function() self:menu() end),
+        claude,
+        HorizontalSpan:new{ width = S(10) },
+    }
+    local ancho = W - derecha:getSize().w - S(44)
+    return HorizontalGroup:new{
+        align = "center",
+        P.Toque:new{ ancho = S(44), alto = alto, al_tocar = function() self:onCerrar() end,
+            CenterContainer:new{ dimen = Geom:new{ w = S(44), h = alto }, P.icono("chevron.left", S(26)) } },
+        P.Toque:new{ ancho = ancho, alto = alto, al_tocar = function() self:renombrar() end,
+            LeftContainer:new{ dimen = Geom:new{ w = ancho, h = alto },
+                texto(self.doc.nombre, 18, P.LETRA_NEGRITA, ancho - S(8)) } },
+        derecha,
+    }
+end
+
+function Vista:barra_opciones(W)
+    local alto = S(42)
+    local f = HorizontalGroup:new{ align = "center", HorizontalSpan:new{ width = S(10) } }
+    local function pon(t, fn, lleno)
+        table.insert(f, P.pildora(t, fn, lleno, S(30), 14))
+        table.insert(f, HorizontalSpan:new{ width = S(7) })
+    end
+    if self.selec then
+        pon("Duplicar", function() self:duplicar() end)
+        pon("Borrar", function() self:borrar() end)
+        pon("Soltar", function() self:seleccionar(nil) end)
+    else
+        local h = self.op.herramienta
+        if h ~= "sel" and h ~= "goma" and h ~= "mano" then
+            if h ~= "texto" then pon(coma(self.op.g) .. " mm", function() self:elegir_grosor() end) end
+            if h == "linea" or h == "rect" or h == "circ" then
+                pon(self:nombre_de(ESTILOS, self.op.e), function() self:elegir(ESTILOS, "e") end)
+            end
+            pon(self:nombre_de(COLORES, self.op.c), function() self:elegir(COLORES, "c") end)
+        end
+        if h ~= "lapiz" and h ~= "goma" and h ~= "mano" then
+            table.insert(f, HorizontalSpan:new{ width = S(8) })
+            pon("Rejilla", function() self:alternar("rejilla") end, self.op.rejilla)
+            pon("Extremos", function() self:alternar("extremos") end, self.op.extremos)
+            if h == "linea" or h == "cota" then pon("15°", function() self:alternar("angulo") end, self.op.angulo) end
+        end
+    end
+    return LeftContainer:new{ dimen = Geom:new{ w = W, h = alto }, f }
+end
+
+function Vista:barra_lado(alto)
+    local lado, h = S(50), S(50)
+    local g = VerticalGroup:new{ align = "center", VerticalSpan:new{ width = S(6) } }
+    for _, x in ipairs(self.HERRAMIENTAS) do
+        local activa = self.op.herramienta == x[1]
+        local caja = S(42)
+        table.insert(g, P.Toque:new{
+            ancho = lado, alto = h, al_tocar = function() self:herramienta(x[1]) end,
+            CenterContainer:new{
+                dimen = Geom:new{ w = lado, h = h },
+                FrameContainer:new{
+                    bordersize = 0, padding = 0, margin = 0, radius = S(10),
+                    background = activa and P.NEGRO or P.BLANCO,
+                    CenterContainer:new{ dimen = Geom:new{ w = caja, h = caja },
+                        P.icono(icono(x[1] .. (activa and "_b" or "")), S(26)) },
+                },
+            },
+        })
+    end
+    return FrameContainer:new{ bordersize = 0, padding = 0, margin = 0, background = P.BLANCO,
+                               width = lado, height = alto, g }
+end
+
+function Vista:construir()
+    local W, H = self.dimen.w, self.dimen.h
+    local linea = P.BORDE_PORTADA
+    local function raya(w, h) return LineWidget:new{ background = P.NEGRO, dimen = Geom:new{ w = w, h = h } } end
+    local arriba = VerticalGroup:new{ align = "left", self:barra_arriba(W), raya(W, linea),
+                                      self:barra_opciones(W), raya(W, linea) }
+    self.alto_estado = S(28)
+    local alto = H - arriba:getSize().h - linea - self.alto_estado
+    local lado = self:barra_lado(alto)
+    local ancho = W - lado:getSize().w - linea
+    self.arriba, self.lado = arriba:getSize().h, lado:getSize().w
+    self.lx, self.ly = W - ancho, self.arriba  -- esquina del lienzo en pantalla
+    if not self.t or self.t.w ~= ancho or self.t.h ~= alto then
+        local ox, oy = self.t and self.t.ox or -5, self.t and self.t.oy or -5
+        if self.t then self.t:libre() self.previa:libre() end
+        self.t = self.T.nuevo(ancho, alto, self.PPM * self.zoom, ox, oy)
+        self.previa = self.T.nuevo(ancho, alto, self.PPM * self.zoom, ox, oy)
+        self:pintar_todo()
+    end
+    self[1] = FrameContainer:new{
+        bordersize = 0, padding = 0, margin = 0, background = P.BLANCO, width = W, height = H,
+        VerticalGroup:new{
+            align = "left", arriba,
+            HorizontalGroup:new{ align = "top", lado, raya(linea, alto), Hueco:new{ vista = self, w = ancho, h = alto } },
+            raya(W, linea),
+        },
+    }
+end
+
+function Vista:paintTo(bb, x, y)
+    InputContainer.paintTo(self, bb, x, y)
+    self:pintar_estado(bb)
+end
+
+function Vista:pintar_estado(bb)
+    local W, H = self.dimen.w, self.dimen.h
+    local y = H - self.alto_estado
+    bb:paintRect(0, y, W, self.alto_estado, P.BLANCO)
+    local der = texto(self:estado(), 14)
+    local izq = texto(self.info or self.NOMBRE[self.op.herramienta], 14, nil, W - der:getSize().w - S(42))
+    local dy = math.floor((self.alto_estado - izq:getSize().h) / 2)
+    izq:paintTo(bb, S(14), y + dy)
+    der:paintTo(bb, W - der:getSize().w - S(14), y + dy)
+    izq:free()
+    der:free()
+end
+
+function Vista:estado()
+    return ("Escala 1:%d · rejilla %s mm"):format(self.doc.escala, coma(self.op.paso * self.doc.escala))
+end
+
+-- Barras nuevas; el lienzo solo se refresca si `todo`
+function Vista:redibujar(todo)
+    if self.cerrada then return end
+    if self[1] then self[1]:free() end
+    self:construir()
+    if todo then return UIManager:setDirty(self, "ui") end
+    local W, H = self.dimen.w, self.dimen.h
+    UIManager:setDirty(self, "ui", Geom:new{ x = 0, y = 0, w = W, h = self.arriba })
+    UIManager:setDirty(self, "ui", Geom:new{ x = 0, y = self.arriba, w = self.lado, h = H - self.arriba - self.alto_estado })
+    UIManager:setDirty(self, "ui", Geom:new{ x = 0, y = H - self.alto_estado, w = W, h = self.alto_estado })
+end
+
+------------------------------------------------------------------
+-- Lienzo
+------------------------------------------------------------------
+function Vista:pintar_todo()
+    self.t:pintar(self.doc, nil, self.op.rejilla and self.op.paso or nil, self.oculta)
+    if self.selec then self:marco(self.t, self.selec) end
+end
+
+function Vista:repintar()
+    self:pintar_todo()
+    UIManager:setDirty(self, "ui", self:geom{ 0, 0, self.t.w, self.t.h })
+end
+
+function Vista:geom(z)
+    return Geom:new{ x = self.lx + z[1], y = self.ly + z[2], w = z[3] - z[1], h = z[4] - z[2] }
+end
+
+-- Vuelve a pintar lo que ocupa una caja en mm y lo lleva a la pantalla
+function Vista:repintar_caja(x0, y0, x1, y1)
+    local z = self.t:pintar(self.doc, self.t:zona(x0, y0, x1, y1), self.op.rejilla and self.op.paso or nil, self.oculta)
+    if self.selec then self:marco(self.t, self.selec) end
+    self:ensuciar(z, self.t)
+    self:refrescar(true)
+end
+
+-- Marco de la figura seleccionada
+function Vista:marco(t, f)
+    local x0, y0, x1, y1 = D.caja(f)
+    local m = 4 / t.ppm + 0.5
+    x0, y0, x1, y1 = x0 - m, y0 - m, x1 + m, y1 + m
+    t:linea({ x0, y0, x1, y0, x1, y1, x0, y1, x0, y0 }, 0.1, "d", 0, { 0, 0, t.w, t.h })
+end
+
+function Vista:caja_marco(f)
+    local x0, y0, x1, y1 = D.caja(f)
+    local m = 6 / self.t.ppm + 0.8
+    return x0 - m, y0 - m, x1 + m, y1 + m
+end
+
+-- Copia una zona del lienzo `t` a la pantalla y la apunta para refrescar
+function Vista:ensuciar(z, t)
+    if z[3] <= z[1] or z[4] <= z[2] then return end
+    Screen.bb:blitFrom(t.bb, self.lx + z[1], self.ly + z[2], z[1], z[2], z[3] - z[1], z[4] - z[2])
+    local function unir(a)
+        if not a then return { z[1], z[2], z[3], z[4] } end
+        return { math.min(a[1], z[1]), math.min(a[2], z[2]), math.max(a[3], z[3]), math.max(a[4], z[4]) }
+    end
+    self.sucio, self.por_repasar = unir(self.sucio), unir(self.por_repasar)
+end
+
+-- Refresco rapido de lo pintado, sin pasar de uno cada 12 ms
+function Vista:refrescar(ya)
+    if not self.sucio then return end
+    local ahora = time.now()
+    if not ya and self.ultimo and ahora - self.ultimo < time.ms(12) then
+        if not self.pendiente then
+            self.pendiente = true
+            UIManager:scheduleIn(0.015, self._refrescar)
+        end
+        return
+    end
+    if self.pendiente then UIManager:unschedule(self._refrescar) self.pendiente = false end
+    self.ultimo = ahora
+    local g = self:geom(self.sucio)
+    self.sucio = nil
+    Screen:refreshFast(g.x, g.y, g.w, g.h)
+    UIManager:unschedule(self._repasar)
+    UIManager:scheduleIn(0.8, self._repasar)
+end
+
+-- Al parar: refresco normal, que devuelve los grises y limpia restos
+function Vista:repasar()
+    if self.cerrada or not self.por_repasar then return end
+    if L.abajo or not self:encima() then return UIManager:scheduleIn(0.8, self._repasar) end
+    local g = self:geom(self.por_repasar)
+    self.por_repasar = nil
+    UIManager:setDirty(self, "ui", g)
+end
+
+-- Figura a medio hacer, sobre una copia del lienzo
+function Vista:previsualizar(f)
+    local p, t = self.previa, self.t
+    local function restaurar(z)
+        if z and z[3] > z[1] and z[4] > z[2] then
+            p.bb:blitFrom(t.bb, z[1], z[2], z[1], z[2], z[3] - z[1], z[4] - z[2])
+        end
+    end
+    local antes = self.z_previa
+    if not antes then restaurar{ 0, 0, t.w, t.h } else restaurar(antes) end
+    if f then
+        p:figura(self.doc, f)
+        self.z_previa = p:zona(self.doc.caja(f))
+    end
+    if antes then self:ensuciar(antes, p) end
+    if f then self:ensuciar(self.z_previa, p) end
+    self:refrescar()
+end
+
+function Vista:informar(t)
+    self.info = t
+    self:pintar_estado(Screen.bb)
+    local H = self.dimen.h
+    Screen:refreshFast(0, H - self.alto_estado, self.dimen.w, self.alto_estado)
+end
+
+------------------------------------------------------------------
+-- Lapiz
+------------------------------------------------------------------
+function Vista:encima()
+    local pila = UIManager._window_stack
+    return pila[#pila] ~= nil and pila[#pila].widget == self
+end
+
+function Vista:lapiz_admite(x, y)
+    return x >= self.lx and y >= self.ly and x < self.lx + self.t.w and y < self.ly + self.t.h and self:encima()
+end
+
+function Vista:mm(x, y) return self.t:mm(x - self.lx, y - self.ly) end
+
+function Vista:ajustado(x, y, ox, oy, salvo)
+    local o = self.op
+    local angulo = o.angulo and (o.herramienta == "linea" or o.herramienta == "cota")
+    return self.doc:ajustar(x, y, { rejilla = o.rejilla and o.paso or nil, extremos = o.extremos, angulo = angulo },
+                            S(7) / self.t.ppm, ox, oy, salvo)
+end
+
+function Vista:lapiz_baja(px, py, goma)
+    local x, y = self:mm(px, py)
+    local h = goma and "goma" or self.op.herramienta
+    if self.selec and h ~= "sel" then self:seleccionar(nil) end
+    self.gesto = { h = h, x = x, y = y, px = px, py = py }
+    local o = self.op
+    if h == "lapiz" then
+        self.fig = { t = "trazo", g = o.g, e = "c", c = o.c, p = { x, y, L.fuerza() } }
+        self:trazar(1)
+    elseif h == "linea" or h == "rect" or h == "cota" or h == "circ" then
+        x, y = self:ajustado(x, y)
+        self.gesto.x, self.gesto.y = x, y
+        self.z_previa = nil
+        self.fig = { t = h, g = h == "cota" and math.min(o.g, 0.3) or o.g, e = h == "cota" and "c" or o.e, c = o.c, x1 = x, y1 = y }
+        if h == "circ" then self.fig.r = 0 else self.fig.x2, self.fig.y2 = x, y end
+        if h == "cota" then self.fig.d = 8 end
+    elseif h == "goma" then
+        self:borrar_en(x, y)
+    elseif h == "sel" then
+        local f = self.doc:tocar(x, y, S(8) / self.t.ppm)
+        if f ~= self.selec then self:seleccionar(f) end
+    end
+end
+
+-- Pinta el trazo a mano desde la muestra i
+function Vista:trazar(i)
+    local p, n = self.fig.p, #self.fig.p / 3
+    local r = self.fig.g * 1.5
+    local a, b = 3 * i - 2, 3 * n - 2
+    local z = self.t:zona(math.min(p[a], p[b]) - r, math.min(p[a + 1], p[b + 1]) - r,
+                          math.max(p[a], p[b]) + r, math.max(p[a + 1], p[b + 1]) + r)
+    self.t:mano(self.fig, i, n, z)
+    self:ensuciar(z, self.t)
+    self:refrescar()
+end
+
+function Vista:lapiz_mueve(px, py)
+    local g = self.gesto
+    if not g then return end
+    local x, y = self:mm(px, py)
+    if g.h == "lapiz" then
+        local p = self.fig.p
+        p[#p + 1], p[#p + 2], p[#p + 3] = x, y, L.fuerza()
+        self:trazar(#p / 3 - 1)
+    elseif g.h == "goma" then
+        self:borrar_en(x, y)
+    elseif g.h == "mano" then
+        g.dx, g.dy = x - g.x, y - g.y
+    elseif g.h == "sel" then
+        self:arrastrar(x, y)
+    elseif self.fig then
+        -- Una linea larga ocupa mucha pantalla: no mas de 25 veces por segundo
+        g.ux, g.uy = x, y
+        if self:esperar(g) then return end
+        self:estirar(x, y)
+    end
+end
+
+function Vista:esperar(g)
+    UIManager:unschedule(self._alcanzar)
+    if g.t and time.now() - g.t < time.ms(40) then
+        UIManager:scheduleIn(0.045, self._alcanzar)
+        return true
+    end
+    g.t = time.now()
+    return false
+end
+
+function Vista:estirar(x, y)
+    local f, g = self.fig, self.gesto
+    x, y = self:ajustado(x, y, g.x, g.y)
+    if x == g.vx and y == g.vy then return end
+    g.vx, g.vy = x, y
+    local dx, dy = x - g.x, y - g.y
+    local l = math.sqrt(dx * dx + dy * dy)
+    if f.t == "circ" then
+        f.r = l
+        self:informar("Radio " .. self.doc:medida(l) .. " mm · diámetro " .. self.doc:medida(2 * l) .. " mm")
+    else
+        f.x2, f.y2 = x, y
+        if f.t == "cota" then f.d = self.doc:lado_cota(f.x1, f.y1, x, y, 8) end
+        if f.t == "rect" then
+            self:informar(self.doc:medida(math.abs(dx)) .. " × " .. self.doc:medida(math.abs(dy)) .. " mm")
+        else
+            self:informar(("%s mm · %d°"):format(self.doc:medida(l), math.floor(-math.deg(math.atan2(dy, dx)) + 0.5) % 360))
+        end
+    end
+    self:previsualizar(f)
+end
+
+-- Mover la figura seleccionada: se quita del lienzo y va en la copia
+function Vista:arrastrar(x, y)
+    local g, f = self.gesto, self.selec
+    if not f then return end
+    local dx, dy = x - g.x, y - g.y
+    if not g.moviendo then
+        if math.sqrt(dx * dx + dy * dy) * self.t.ppm < S(4) then return end
+        g.moviendo = true
+        self.oculta, self.selec = f, nil
+        self:repintar_caja(self:caja_marco(f))
+        self.selec = f
+        self.z_previa = nil
+    end
+    g.ux, g.uy = x, y
+    if self:esperar(g) then return end
+    if self.op.rejilla then dx, dy = D.redondo(dx, self.op.paso), D.redondo(dy, self.op.paso) end
+    if dx == g.dx and dy == g.dy then return end
+    g.dx, g.dy = dx, dy
+    local c = self.doc:copia(f)
+    if c.p then
+        for i = 1, #c.p, 3 do c.p[i], c.p[i + 1] = c.p[i] + dx, c.p[i + 1] + dy end
+    else
+        c.x1, c.y1 = c.x1 + dx, c.y1 + dy
+        if c.x2 then c.x2, c.y2 = c.x2 + dx, c.y2 + dy end
+    end
+    self:informar(("Δ %s · %s mm"):format(self.doc:medida(dx), self.doc:medida(dy)))
+    self:previsualizar(c)
+end
+
+function Vista:lapiz_sube()
+    local g, f = self.gesto, self.fig
+    self.gesto, self.fig = nil, nil
+    UIManager:unschedule(self._alcanzar)
+    if not g then return end
+    if g.h == "lapiz" then
+        self.doc:poner(f)
+        self:refrescar(true)
+        self:cambiado()
+    elseif f then
+        self.fig, self.gesto = f, g
+        if g.ux then self:estirar(g.ux, g.uy) end
+        self.fig, self.gesto = nil, nil
+        local z = self.z_previa
+        self.z_previa = nil
+        local vale = f.t == "circ" and f.r > 0.3 or f.x2 and math.abs(f.x2 - f.x1) + math.abs(f.y2 - f.y1) > 0.3
+        if vale and f.t == "rect" then vale = f.x1 ~= f.x2 and f.y1 ~= f.y2 end
+        if vale then
+            self.doc:poner(f)
+            self:cambiado()
+            self:repintar_caja(D.caja(f))
+        elseif z then
+            self:ensuciar(z, self.t)
+            self:refrescar(true)
+        end
+    elseif g.h == "sel" and g.moviendo then
+        g.t = nil
+        self.gesto = g
+        self:arrastrar(g.ux, g.uy)
+        self.gesto = nil
+        local s, z = self.selec, self.z_previa
+        self.oculta, self.z_previa = nil, nil
+        self.doc:mover(s, g.dx or 0, g.dy or 0)
+        self:cambiado()
+        if z then self:ensuciar(z, self.t) end
+        self:repintar_caja(self:caja_marco(s))
+    elseif g.h == "mano" and g.dx then
+        self.t.ox, self.t.oy = self.t.ox - g.dx, self.t.oy - g.dy
+        self:movido()
+    elseif g.h == "texto" then
+        local x, y = self:ajustado(g.x, g.y)
+        UIManager:nextTick(function() self:escribir(x, y) end)
+    end
+    if g.h ~= "sel" and self.info then self:informar(self.info) end
+end
+
+function Vista:movido()
+    self.previa.ox, self.previa.oy, self.previa.ppm = self.t.ox, self.t.oy, self.t.ppm
+    self:repintar()
+end
+
+function Vista:borrar_en(x, y)
+    local f = self.doc:tocar(x, y, S(5) / self.t.ppm)
+    if not f then return end
+    self.doc:quitar(f)
+    self:cambiado()
+    self:repintar_caja(D.caja(f))
+end
+
+------------------------------------------------------------------
+-- Dedos: deslizar mueve el lienzo y pellizcar cambia el zoom. Si puede ser
+-- la palma no se hace caso a ningun gesto, tampoco a los de los botones.
+------------------------------------------------------------------
+function Vista:handleEvent(ev)
+    if ev.handler == "onGesture" then
+        local ges = ev.args and ev.args[1]
+        if not (ges and ges.lapiz) and L.puede_ser_palma() then return true end
+    end
+    return InputContainer.handleEvent(self, ev)
+end
+
+-- Toque del lapiz en las barras
+function Vista:lapiz_toca(x, y)
+    if self.cerrada or not self:encima() then return end
+    self:handleEvent(Event:new("Gesture", { ges = "tap", pos = Geom:new{ x = x, y = y, w = 0, h = 0 },
+                                            time = time.now(), lapiz = true }))
+end
+
+function Vista:onDesliza(_, ges)
+    if not ges.pos or ges.pos.y < self.ly then return true end
+    local d = (ges.distance or 0) / self.t.ppm
+    local dir = ges.direction or ""
+    local dx = dir:find("west") and d or dir:find("east") and -d or 0
+    local dy = dir:find("north") and d or dir:find("south") and -d or 0
+    if #dir > 5 then dx, dy = dx * 0.7071, dy * 0.7071 end
+    self.t.ox, self.t.oy = self.t.ox + dx, self.t.oy + dy
+    self:movido()
+    return true
+end
+
+function Vista:onAbre() self:acercar(1) return true end
+function Vista:onPellizca() self:acercar(-1) return true end
+
+function Vista:poner_zoom(z, cx, cy)
+    self.zoom = z
+    self.t.ppm = self.PPM * z
+    self.t.ox, self.t.oy = cx - self.t.w / 2 / self.t.ppm, cy - self.t.h / 2 / self.t.ppm
+    self:movido()
+    self:redibujar()
+end
+
+function Vista:acercar(paso)
+    for i, z in ipairs(ZOOMS) do
+        if z == self.zoom and ZOOMS[i + paso] then
+            return self:poner_zoom(ZOOMS[i + paso], self.t:mm(self.t.w / 2, self.t.h / 2))
+        end
+    end
+end
+
+function Vista:ver_todo()
+    local x0, y0, x1, y1 = self.doc:limites()
+    if not x0 then return self:poner_zoom(1, self.t.w / 2 / self.PPM - 5, self.t.h / 2 / self.PPM - 5) end
+    local z = ZOOMS[1]
+    for _, v in ipairs(ZOOMS) do
+        if (x1 - x0 + 4) * self.PPM * v <= self.t.w and (y1 - y0 + 4) * self.PPM * v <= self.t.h then z = v end
+    end
+    self:poner_zoom(z, (x0 + x1) / 2, (y0 + y1) / 2)
+end
+
+------------------------------------------------------------------
+-- Acciones de las barras
+------------------------------------------------------------------
+function Vista:recordar()
+    G_reader_settings:saveSetting(self.AJUSTES, self.op)
+end
+
+function Vista:herramienta(h)
+    self.op.herramienta, self.info = h, nil
+    if self.selec then self:seleccionar(nil) end
+    self:recordar()
+    self:redibujar()
+end
+
+function Vista:alternar(que)
+    self.op[que] = not self.op[que]
+    self:recordar()
+    if que == "rejilla" then self:repintar() end
+    self:redibujar()
+end
+
+function Vista:nombre_de(lista, v)
+    for _, x in ipairs(lista) do if x[1] == v then return x[2] end end
+    return "?"
+end
+
+-- Dialogo con una opcion por fila; `ya` marca la actual
+function Vista:opciones(titulo, lista, ya, al_elegir)
+    local d
+    local filas = {}
+    for _, x in ipairs(lista) do
+        filas[#filas + 1] = { { text = (x[1] == ya and "✓ " or "") .. x[2], callback = function()
+            UIManager:close(d)
+            al_elegir(x[1])
+        end } }
+    end
+    d = ButtonDialog:new{ title = titulo, title_align = "center", width_factor = 0.5, buttons = filas }
+    UIManager:show(d)
+end
+
+function Vista:elegir(lista, campo)
+    self:opciones(campo == "e" and "Trazo" or "Color", lista, self.op[campo], function(v)
+        self.op[campo] = v
+        self:recordar()
+        self:redibujar()
+    end)
+end
+
+function Vista:elegir_grosor()
+    local l = {}
+    for _, g in ipairs(GROSORES) do l[#l + 1] = { g, coma(g) .. " mm" } end
+    self:opciones("Grosor", l, self.op.g, function(v)
+        self.op.g = v
+        self:recordar()
+        self:redibujar()
+    end)
+end
+
+function Vista:historia(que)
+    if self.gesto then return end
+    local antes = self.selec
+    self.selec = nil
+    if self.doc[que](self.doc) then
+        self:cambiado()
+        self:repintar()
+        if antes then self:redibujar() end
+    elseif antes then
+        self:repintar()
+        self:redibujar()
+    end
+end
+
+function Vista:seleccionar(f)
+    local antes = self.selec
+    self.selec, self.info = f, f and "Arrastra para mover" or nil
+    if antes then
+        self.selec = nil
+        self:repintar_caja(self:caja_marco(antes))
+        self.selec = f
+    end
+    if f then self:repintar_caja(self:caja_marco(f)) end
+    -- Se deja para despues: puede haber un gesto a medias
+    UIManager:nextTick(function() self:redibujar() end)
+end
+
+function Vista:borrar()
+    local f = self.selec
+    if not f then return end
+    self:seleccionar(nil)
+    self.doc:quitar(f)
+    self:cambiado()
+    self:repintar_caja(D.caja(f))
+end
+
+function Vista:duplicar()
+    if not self.selec then return end
+    local f = self.doc:copia(self.selec)
+    self.doc:poner(f)
+    self.doc:mover(f, 5, 5)
+    self:cambiado()
+    self:seleccionar(f)
+end
+
+function Vista:pedir_texto(titulo, valor, al_aceptar, vacio)
+    local d
+    d = InputDialog:new{
+        title = titulo, input = valor or "",
+        buttons = { {
+            { text = "Cancelar", id = "close", callback = function() UIManager:close(d) end },
+            { text = "Aceptar", is_enter_default = true, callback = function()
+                local t = d:getInputText():gsub("[%c]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+                UIManager:close(d)
+                if t ~= "" or vacio then al_aceptar(t) end
+            end },
+        } },
+    }
+    UIManager:show(d)
+    d:onShowKeyboard()
+end
+
+function Vista:escribir(x, y)
+    self:pedir_texto("Texto", nil, function(s)
+        local h = 5
+        local tw = T.texto(s, h, PPM, 0)
+        local w = tw:getSize().w / PPM
+        tw:free()
+        local f = self.doc:poner{ t = "texto", g = 0.1, e = "c", c = self.op.c, x1 = x, y1 = y, s = s, h = h, w = w }
+        self:cambiado()
+        self:repintar_caja(D.caja(f))
+    end)
+end
+
+function Vista:renombrar()
+    self:pedir_texto("Nombre del dibujo", self.doc.nombre, function(n)
+        self.doc.nombre = n
+        self.doc.cambios = self.doc.cambios + 1
+        self:cambiado()
+        self:redibujar()
+    end)
+end
+
+------------------------------------------------------------------
+-- Capas y menu
+------------------------------------------------------------------
+function Vista:capas()
+    local d
+    local doc = self.doc
+    local function cambio(fn)
+        return function()
+            UIManager:close(d)
+            self.selec = nil
+            fn()
+            doc.cambios = doc.cambios + 1
+            self:cambiado()
+            self:repintar()
+            self:redibujar()
+            self:capas()
+        end
+    end
+    local filas = {}
+    for i = #doc.capas, 1, -1 do  -- la de encima, arriba
+        local c = doc.capas[i]
+        filas[#filas + 1] = {
+            { text = (i == doc.activa and "✓ " or "") .. c.n, callback = cambio(function() doc.activa, c.v = i, true end) },
+            { text = c.v and "Ocultar" or "Mostrar", callback = cambio(function() c.v = not c.v end) },
+            { text = "Quitar", enabled = #doc.capas > 1, callback = function()
+                if #c.f == 0 then return cambio(function() doc:quitar_capa(i) end)() end
+                UIManager:show(ConfirmBox:new{
+                    text = ("¿Quitar «%s» con sus %d figuras? No se puede deshacer."):format(c.n, #c.f),
+                    ok_text = "Quitar", ok_callback = cambio(function() doc:quitar_capa(i) end) })
+            end },
+        }
+    end
+    filas[#filas + 1] = { { text = "Añadir capa", callback = cambio(function() doc:nueva_capa() end) } }
+    d = ButtonDialog:new{ title = "Capas · se dibuja en la marcada", title_align = "center", width_factor = 0.8, buttons = filas }
+    UIManager:show(d)
+end
+
+function Vista:cambiar_dibujo(ruta, nuevo)
+    self:terminar()
+    if not self:guardar() then return end
+    self:cargar(ruta, nuevo)
+    self.info = nil
+    if not ruta then self.doc.cambios = self.doc.cambios + 1 end
+    self:ver_todo()
+end
+
+function Vista:nuevo_kraft()
+    self:cambiar_dibujo(nil, app.cargar("vista_kraft").vacio())
+end
+
+function Vista:abrir_otro()
+    self:guardar()
+    local Menu = require("ui/widget/menu")
+    local m
+    local function filas()
+        local r = {}
+        for _, x in ipairs(F.lista()) do
+            r[#r + 1] = { text = x.nombre .. (x.kraft and "  ·  Kraft" or ""), mandatory = os.date("%d/%m/%Y", x.fecha), ruta = x.ruta,
+                          bold = x.ruta == self.ruta }
+        end
+        return r
+    end
+    m = Menu:new{
+        title = "Dibujos · mantén pulsado para borrar", item_table = filas(), covers_fullscreen = true,
+        is_borderless = true, is_popout = false, width = Screen:getWidth(), height = Screen:getHeight(),
+    }
+    m.onMenuSelect = function(_, it)
+        UIManager:close(m)
+        self:cambiar_dibujo(it.ruta)
+        return true
+    end
+    m.onMenuHold = function(_, it)
+        if it.ruta == self.ruta then
+            UIManager:show(InfoMessage:new{ text = "Este es el dibujo abierto. Abre otro para poder borrarlo.", timeout = 3 })
+            return true
+        end
+        UIManager:show(ConfirmBox:new{
+            text = ("¿Borrar «%s»? No se puede deshacer."):format(it.text), ok_text = "Borrar",
+            ok_callback = function()
+                os.remove(it.ruta)
+                m:switchItemTable(nil, filas())
+            end })
+        return true
+    end
+    m.close_callback = function() UIManager:close(m) end
+    UIManager:show(m)
+end
+
+function Vista:menu()
+    local d
+    local function fila(t, fn)
+        return { { text = t, align = "left", callback = function()
+            UIManager:close(d)
+            fn()
+        end } }
+    end
+    d = ButtonDialog:new{
+        width_factor = 0.6,
+        buttons = {
+            fila("Dibujo nuevo", function() self:cambiar_dibujo(nil) end),
+            fila("Kraft nuevo: maqueta de una interfaz", function() self:nuevo_kraft() end),
+            fila("Abrir…", function() self:abrir_otro() end),
+            fila("Cambiar nombre…", function() self:renombrar() end),
+            fila("Ver todo el dibujo", function() self:ver_todo() end),
+            fila(("Escala del plano: 1:%d…"):format(self.doc.escala), function()
+                local l = {}
+                for _, e in ipairs(ESCALAS) do l[#l + 1] = { e, "1:" .. e } end
+                self:opciones("Escala: 1 mm del papel son…", l, self.doc.escala, function(e)
+                    self.doc.escala = e
+                    self.doc.cambios = self.doc.cambios + 1
+                    self:cambiado()
+                    self:repintar()
+                    self:redibujar()
+                end)
+            end),
+            fila(("Paso de la rejilla: %s mm…"):format(coma(self.op.paso)), function()
+                local l = {}
+                for _, r in ipairs(REJILLAS) do l[#l + 1] = { r, coma(r) .. " mm en el papel" } end
+                self:opciones("Rejilla", l, self.op.paso, function(r)
+                    self.op.paso = r
+                    self:recordar()
+                    self:repintar()
+                    self:redibujar()
+                end)
+            end),
+            fila("Exportar en SVG y PNG", function() self:exportar() end),
+        },
+    }
+    UIManager:show(d)
+end
+
+function Vista:exportar()
+    if not self.doc:limites() then
+        return UIManager:show(InfoMessage:new{ text = "El dibujo está vacío.", timeout = 3 })
+    end
+    local ok, dir = pcall(F.exportar, self.doc)
+    if not ok then logger.warn("[dibujo]", dir) end
+    UIManager:show(InfoMessage:new{ text = ok and dir
+        and ("Guardado en la carpeta Dibujos del Kindle:\n\n%s.svg\n%s.png"):format(F.nombre_fichero(self.doc), F.nombre_fichero(self.doc))
+        or "No se pudo exportar el dibujo." })
+end
+
+function Vista:a_claude()
+    if not self.doc:limites() then
+        return UIManager:show(InfoMessage:new{ text = "Dibuja algo antes de mandarlo.", timeout = 3 })
+    end
+    self:guardar()
+    local ruta = app.datos .. "/para-claude.png"
+    if not F.png(self.doc, ruta, 1800) then
+        return UIManager:show(InfoMessage:new{ text = "No se pudo preparar el dibujo.", timeout = 3 })
+    end
+    app.claude{ nombre = F.nombre_fichero(self.doc) .. ".png", ruta = ruta }
+end
+
+------------------------------------------------------------------
+function Vista:onShow()
+    if not L.conectar(self) then
+        UIManager:nextTick(function()
+            UIManager:show(InfoMessage:new{ text = "Esta versión de KOReader no da acceso al lápiz: puedes ver los dibujos, pero no editarlos." })
+        end)
+    end
+    UIManager:setDirty(self, "full")
+    return true
+end
+
+function Vista:onSuspend() self:guardar() end
+function Vista:onFlushSettings() self:guardar() end
+
+function Vista:onCerrar()
+    self:guardar()
+    UIManager:close(self, "full")
+    return true
+end
+
+function Vista:onScreenResize()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self:redibujar(true)
+end
+Vista.onSetRotationMode = Vista.onScreenResize
+
+function Vista:onCloseWidget()
+    if self.cerrada then return end
+    L.soltar()
+    self:terminar(true)
+    self:guardar()
+    self.cerrada = true
+    for _, f in ipairs{ self._refrescar, self._repasar, self._guardar, self._alcanzar, self._reconocer } do UIManager:unschedule(f) end
+    if self.t then self.t:libre() self.previa:libre() end
+end
+
+return Vista
+--[[
+Pantalla de Kraft: la de Dibujo con otras herramientas. Se dibuja a mano y,
+al parar, cada forma pasa a ser una pieza (maqueta.lua dice cual). La pieza
+recien hecha queda elegida, y arriba se cambia por otra parecida.
+
+    Boceto   formas a mano      Pieza   elegir una y arrastrar su tamano
+    Letra    escritura a mano   Enlace  de una pieza a otra pantalla
+]]
+
+local app = ...
+local F = app.cargar("archivo")
+local K = app.cargar("maqueta")
+local L = app.cargar("lapiz")
+local PK = app.cargar("pintor_kraft")
+local Vista = app.cargar("vista")
+
+local ButtonDialog = require("ui/widget/buttondialog")
+local Geom = require("ui/geometry")
+local HorizontalGroup = require("ui/widget/horizontalgroup")
+local HorizontalSpan = require("ui/widget/horizontalspan")
+local InfoMessage = require("ui/widget/infomessage")
+local LeftContainer = require("ui/widget/container/leftcontainer")
+local UIManager = require("ui/uimanager")
+local ConfirmBox = require("ui/widget/confirmbox")
+local P = app.piezas
+local S = P.S
+
+local PAUSA = 0.7  -- s sin dibujar hasta convertir el boceto en piezas
+local MAX_CONTEXTO = 18000  -- lo que admite el PC en una pregunta, con margen
+
+local HERRAMIENTAS = {
+    { "sel", "Mover" }, { "boceto", "Boceto" }, { "pieza", "Pieza" }, { "lapiz", "Escribir a mano" },
+    { "enlace", "Enlace" }, { "goma", "Goma" }, { "mano", "Desplazar" },
+}
+local NOMBRE = {}
+for _, h in ipairs(HERRAMIENTAS) do NOMBRE[h[1]] = h[2] end
+local AYUDA = {
+    boceto = "Rectángulo: botón o caja · Con equis: imagen · Raya: texto · Zigzag: borrar",
+    enlace = "Arrastra desde una pieza hasta la pantalla a la que lleva",
+    lapiz = "Lo que escribas lo leerá la IA",
+}
+
+local V = setmetatable({
+    HERRAMIENTAS = HERRAMIENTAS, NOMBRE = NOMBRE, INICIAL = "boceto",
+    T = PK, PPM = 2, AJUSTES = "engawa_app_kraft",
+}, { __index = Vista })
+V.__index = V
+
+function V.vacio()
+    local d = K.nuevo("Kraft " .. os.date("%d-%m"))
+    d:nueva_pantalla("movil")
+    d.hechas = {}
+    return d
+end
+
+function V:leer_opciones()
+    Vista.leer_opciones(self)
+    local a = G_reader_settings:readSetting(self.AJUSTES) or {}
+    self.op.paso, self.op.pieza = K.PASO, K.TIPOS[a.pieza] and a.pieza or "boton"
+    self.trazos, self.info = {}, nil
+end
+
+------------------------------------------------------------------
+-- Barras
+------------------------------------------------------------------
+function V:barra_opciones(W)
+    local alto = S(42)
+    local f = HorizontalGroup:new{ align = "center", HorizontalSpan:new{ width = S(10) } }
+    local ancho = S(10)
+    -- `sitio`: hueco donde se inserta; por defecto, al final
+    local function pon(t, fn, lleno, sitio)
+        local p = P.pildora(t, fn, lleno, S(30), 14)
+        local w = p:getSize().w + S(7)
+        if sitio and ancho + w > W then return p:free() end
+        ancho = ancho + w
+        if sitio then
+            table.insert(f, sitio, HorizontalSpan:new{ width = S(7) })
+            table.insert(f, sitio, p)
+        else
+            table.insert(f, p)
+            table.insert(f, HorizontalSpan:new{ width = S(7) })
+        end
+        return true
+    end
+    local n, op = self.selec, self.op
+    if n then
+        local vs = K.VARIANTES[n.t]
+        if n.t == "tinta" then -- nada que elegir
+        elseif n.t == "pantalla" then
+            pon("Nombre", function() self:editar_texto() end)
+        else
+            pon(K.TIPOS[n.t][1], function() self:elegir_tipo() end, true)
+            table.insert(f, HorizontalSpan:new{ width = S(8) })
+            ancho = ancho + S(8)
+            if n.t ~= "separador" then pon("Texto", function() self:editar_texto() end) end
+        end
+        if vs then
+            local v = n.e or vs[1]
+            pon(v:sub(1, 1):upper() .. v:sub(2), function() self:cambiar_variante() end)
+        end
+        if n.va then pon("Quitar enlace", function() self:editar{ va = false } end) end
+        if n.t ~= "tinta" then pon("Nota", function() self:editar_nota() end, n.n ~= nil) end
+        pon("Duplicar", function() self:duplicar() end)
+        pon("Borrar", function() self:borrar() end)
+        -- En lo que sobre, los tipos con los que se suele confundir
+        for i, t in ipairs(K.PARECIDAS[n.t] or {}) do
+            if not pon(K.TIPOS[t][1], function() self:a_tipo(t) end, false, 2 + 2 * i) then break end
+        end
+    elseif op.herramienta == "pieza" then
+        pon(K.TIPOS[op.pieza][1], function() self:elegir_pieza() end, true)
+        for _, t in ipairs{ "boton", "campo", "texto", "imagen", "caja", "lista" } do
+            if t ~= op.pieza then pon(K.TIPOS[t][1], function() self:usar_pieza(t) end) end
+        end
+        pon("Más…", function() self:elegir_pieza() end)
+    else
+        pon("Añadir pantalla", function() self:anadir_pantalla() end)
+        pon("Rejilla", function() self:alternar("rejilla") end, op.rejilla)
+    end
+    return LeftContainer:new{ dimen = Geom:new{ w = W, h = alto }, f }
+end
+
+function V:estado()
+    local p, n = 0, 0
+    for _, v in ipairs(self.doc.nodos) do if v.t == "pantalla" then p = p + 1 else n = n + 1 end end
+    return ("Kraft · %d %s · %d %s"):format(p, p == 1 and "pantalla" or "pantallas", n, n == 1 and "pieza" or "piezas")
+end
+
+function V:describir(n)
+    if not n then return AYUDA[self.op.herramienta] end
+    if n.t == "tinta" then return "Escrito a mano #" .. n.id end
+    local t = ("%s #%d · %d × %d"):format(K.TIPOS[n.t][1], n.id, n.w, n.h)
+    local p = n.va and self.doc:nodo(n.va)
+    if p then t = t .. " · lleva a " .. (p.s or "otra pantalla") end
+    return t
+end
+
+-- Herramienta y seleccion nuevas en las barras, y la zona en el lienzo
+function V:herramienta(h)
+    self:terminar()
+    local otra = self.op.herramienta ~= h
+    self.op.herramienta = h
+    if h == "pieza" and not otra and not self.selec then self:elegir_pieza() end
+    self:elegida(nil)
+    self:recordar()
+end
+
+------------------------------------------------------------------
+-- Lienzo
+------------------------------------------------------------------
+local function asas(n)
+    if n.t == "tinta" then return {} end
+    local r = {}
+    for _, a in ipairs{ { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 }, { .5, 0 }, { .5, 1 }, { 0, .5 }, { 1, .5 } } do
+        -- Las de los lados, solo si caben
+        if (a[1] ~= .5 or n.w > 60) and (a[2] ~= .5 or n.h > 60) then r[#r + 1] = a end
+    end
+    return r
+end
+
+function V:marco(t, n)
+    local m = 4
+    t:marco(n.x - m, n.y - m, n.w + 2 * m, n.h + 2 * m, 0, 1, 0, nil, "d")
+    local l = S(4) / t.ppm
+    for _, a in ipairs(asas(n)) do
+        t:marco(n.x - m + a[1] * (n.w + 2 * m) - l, n.y - m + a[2] * (n.h + 2 * m) - l, 2 * l, 2 * l, 0, 1.2, 0, 0xFF)
+    end
+end
+
+function V:caja_marco(n)
+    local x0, y0, x1, y1 = K.caja(n)
+    local m = 6 + S(5) / self.t.ppm
+    return x0 - m, y0 - m, x1 + m, y1 + m
+end
+
+-- Con el refresco normal, no el rapido: las piezas llevan grises
+function V:repintar_caja(x0, y0, x1, y1)
+    self.pintados = self.doc.nodos
+    local z = self.t:pintar(self.doc, self.t:zona(x0, y0, x1, y1), self.op.rejilla and self.op.paso or nil)
+    if self.selec then self:marco(self.t, self.selec) end
+    if z[3] > z[1] and z[4] > z[2] then UIManager:setDirty(self, "ui", self:geom(z)) end
+end
+
+-- Cambia la seleccion y repinta la caja (x0..y1) si se da, o todo
+function V:elegida(n, x0, y0, x1, y1)
+    local antes = self.selec
+    self.selec = n
+    self.info = self:describir(n)
+    local function unir(v)
+        if not v then return end
+        local a, b, c, d = self:caja_marco(v)
+        if not x0 then x0, y0, x1, y1 = a, b, c, d end
+        x0, y0, x1, y1 = math.min(x0, a), math.min(y0, b), math.max(x1, c), math.max(y1, d)
+    end
+    unir(antes) unir(n)
+    if x0 then self:repintar_caja(x0, y0, x1, y1) end
+    UIManager:nextTick(function() self:redibujar() end)
+end
+
+function V:seleccionar(n) self:elegida(n) end
+
+-- Tras cambiar el documento: repinta la caja que se da y las piezas nuevas,
+-- cambiadas o quitadas. Las flechas cruzan el lienzo: si hay, todo.
+function V:hecho(n, x0, y0, x1, y1)
+    self:cambiado()
+    if x0 then
+        local antes, ahora = {}, {}
+        for _, v in ipairs(self.pintados or {}) do antes[v] = true end
+        for _, v in ipairs(self.doc.nodos) do ahora[v] = true end
+        local function unir(v)
+            local a, b, c, d = K.caja(v)
+            x0, y0, x1, y1 = math.min(x0, a), math.min(y0, b), math.max(x1, c), math.max(y1, d)
+        end
+        local function ver(v)
+            unir(v)
+            if v.t ~= "tinta" then return end
+            -- Lo que lleva letra encima cambia tambien
+            for _, m in ipairs(self.doc.nodos) do
+                if m.t ~= "tinta" and m.t ~= "pantalla" and self.doc:dentro(m)[v.id] then unir(m) end
+            end
+        end
+        for v in pairs(antes) do if not ahora[v] then ver(v) end end
+        for v in pairs(ahora) do if not antes[v] then ver(v) end end
+    end
+    local hay
+    for _, v in ipairs(self.doc.nodos) do hay = hay or v.va end
+    if hay or not x0 then
+        self.selec, self.info = n, self:describir(n)
+        self:repintar()
+        UIManager:nextTick(function() self:redibujar() end)
+    else
+        self:elegida(n, x0, y0, x1, y1)
+    end
+end
+
+function V:pintar_todo()
+    self.pintados = self.doc.nodos
+    Vista.pintar_todo(self)
+end
+
+------------------------------------------------------------------
+-- Lapiz
+------------------------------------------------------------------
+-- Asa de la pieza elegida que hay en (x, y): { que lados mueve }
+function V:asa_en(x, y)
+    local n = self.selec
+    if not n then return nil end
+    local mejor, dist = nil, S(11) / self.t.ppm
+    for _, a in ipairs(asas(n)) do
+        local dx, dy = n.x - 4 + a[1] * (n.w + 8) - x, n.y - 4 + a[2] * (n.h + 8) - y
+        local d = math.sqrt(dx * dx + dy * dy)
+        if d < dist then mejor, dist = a, d end
+    end
+    return mejor
+end
+
+function V:lapiz_baja(px, py, goma)
+    UIManager:unschedule(self._reconocer)
+    local x, y = self:mm(px, py)
+    local h = goma and "goma" or self.op.herramienta
+    if #self.trazos > 0 and h ~= "boceto" and h ~= "lapiz" then self:terminar() end
+    local g = { h = h, x = x, y = y, px = px, py = py }
+    self.gesto = g
+    if h == "boceto" or h == "lapiz" then
+        if self.selec then
+            -- Fuera el marco ya; las barras, cuando se deje de dibujar
+            local n = self.selec
+            self.selec = nil
+            self:repintar_caja(self:caja_marco(n))
+        end
+        self.fig = { t = "trazo", g = K.TINTA, e = "c", c = self.doc:oscuro_en(x, y) and 0xFF or 0, p = { x, y, h == "lapiz" and L.fuerza() or 1 } }
+        self:trazar(1)
+    elseif h == "pieza" then
+        if self.selec then self:elegida(nil) end
+        self.z_previa = nil
+    elseif h == "enlace" then
+        g.de = self.doc:tocar(x, y, 8)
+        self.z_previa = nil
+    elseif h == "goma" then
+        self:borrar_en(x, y)
+    elseif h == "sel" then
+        g.asa = self:asa_en(x, y)
+        self.z_previa = nil
+        if not g.asa then
+            local n, rotulo = self.doc:tocar(x, y, S(6) / self.t.ppm)
+            -- Una pantalla solo se arrastra por el rotulo o si ya estaba elegida
+            g.quieta = n and n.t == "pantalla" and not rotulo and n ~= self.selec
+            if n ~= self.selec then self:elegida(n) end
+        end
+    end
+end
+
+function V:lapiz_mueve(px, py)
+    local g = self.gesto
+    if not g then return end
+    local x, y = self:mm(px, py)
+    if g.h == "boceto" or g.h == "lapiz" then
+        local p = self.fig.p
+        p[#p + 1], p[#p + 2], p[#p + 3] = x, y, g.h == "lapiz" and L.fuerza() or 1
+        self:trazar(#p / 3 - 1)
+    elseif g.h == "goma" then
+        self:borrar_en(x, y)
+    elseif g.h == "mano" then
+        g.dx, g.dy = x - g.x, y - g.y
+    else
+        g.ux, g.uy = x, y
+        if self:esperar(g) then return end
+        self:arrastrar(x, y)
+    end
+end
+
+-- Lo que saldria al soltar, en la copia del lienzo
+function V:arrastrar(x, y)
+    local g, n = self.gesto, self.selec
+    if not g.moviendo and math.abs(x - g.x) + math.abs(y - g.y) < S(4) / self.t.ppm then return end
+    local previa, info
+    if g.h == "pieza" then
+        local c = self.doc:encajar(math.min(x, g.x), math.min(y, g.y), math.max(x, g.x), math.max(y, g.y))
+        c.t, c.id = self.op.pieza, 0
+        if c.t == "separador" then if c.h > c.w then c.w = 8 else c.h = 8 end end
+        previa, g.sale = c, c
+        info = ("%s · %d × %d"):format(K.TIPOS[c.t][1], c.w, c.h)
+    elseif g.h == "enlace" then
+        if not g.de then return end
+        previa = { t = "_flecha", x1 = g.x, y1 = g.y, x2 = x, y2 = y }
+        previa.x, previa.y = math.min(g.x, x) - 14, math.min(g.y, y) - 14
+        previa.w, previa.h = math.abs(x - g.x) + 28, math.abs(y - g.y) + 28
+    elseif n and g.asa then
+        local x0, y0, x1, y1 = n.x, n.y, n.x + n.w, n.y + n.h
+        local pant = n.t ~= "pantalla" and self.doc:pantalla_en(n.x + n.w / 2, n.y + n.h / 2) or nil
+        local salvo = self.doc:dentro(n)
+        salvo[n.id] = true
+        local dx, dy = x - g.x, y - g.y
+        local function iman(v, eje) return (self.doc:iman(v, eje, pant, salvo)) end
+        if g.asa[1] == 0 then x0 = math.min(x1 - 8, iman(x0 + dx, "x")) elseif g.asa[1] == 1 then x1 = math.max(x0 + 8, iman(x1 + dx, "x")) end
+        if g.asa[2] == 0 then y0 = math.min(y1 - 8, iman(y0 + dy, "y")) elseif g.asa[2] == 1 then y1 = math.max(y0 + 8, iman(y1 + dy, "y")) end
+        g.sale = { x = x0, y = y0, w = x1 - x0, h = y1 - y0 }
+        previa = { t = "_marco", x = x0, y = y0, w = x1 - x0, h = y1 - y0 }
+        info = ("%d × %d"):format(previa.w, previa.h)
+    elseif n and not g.quieta then
+        local a, b = self.doc:colocar(n, n.x + x - g.x, n.y + y - g.y)
+        g.sale = { x = a, y = b }
+        previa = { t = "_marco", x = a, y = b, w = n.w, h = n.h }
+        local p = self.doc:pantalla_en(a + n.w / 2, b + n.h / 2)
+        if n.t == "pantalla" then p = nil end
+        info = ("x %d · y %d"):format(a - (p and p.x or 0), b - (p and p.y or 0))
+    end
+    if not previa then return end
+    g.moviendo = true
+    if g.vx == previa.x and g.vy == previa.y and g.vw == previa.w and g.vh == previa.h and g.h ~= "enlace" then return end
+    g.vx, g.vy, g.vw, g.vh = previa.x, previa.y, previa.w, previa.h
+    if info then self:informar(info) end
+    self:previsualizar(previa)
+end
+
+function V:lapiz_sube()
+    local g, f = self.gesto, self.fig
+    self.gesto, self.fig = nil, nil
+    UIManager:unschedule(self._alcanzar)
+    if not g then return end
+    if g.h == "boceto" or g.h == "lapiz" then
+        self:refrescar(true)
+        self.trazos.h = g.h
+        self.trazos[#self.trazos + 1] = f.p
+        UIManager:scheduleIn(PAUSA, self._reconocer)
+        return
+    end
+    if g.h == "mano" then
+        if g.dx then
+            self.t.ox, self.t.oy = self.t.ox - g.dx, self.t.oy - g.dy
+            self:movido()
+        end
+        return
+    end
+    if g.h == "goma" then return end
+    if g.ux then
+        g.t = nil
+        self.gesto = g
+        self:arrastrar(g.ux, g.uy)
+        self.gesto = nil
+    end
+    self.z_previa = nil
+    local doc, n = self.doc, self.selec
+    if g.h == "pieza" then
+        local c = g.sale
+        if not c then  -- un toque: con su tamano de siempre
+            local t = K.TIPOS[self.op.pieza]
+            c = { t = self.op.pieza, w = t[2], h = t[3] }
+            local p = doc:pantalla_en(g.x, g.y)
+            if p and (c.t == "barra" or c.t == "pestanas") then
+                c.x, c.w, c.y = p.x, p.w, c.t == "barra" and p.y or p.y + p.h - c.h
+            else
+                c.x, c.y = doc:colocar({ t = c.t, id = 0, w = c.w, h = c.h, x = g.x, y = g.y }, g.x, g.y)
+            end
+        end
+        c.id = nil
+        local nueva = doc:poner(c)
+        self:hecho(nueva, K.caja(nueva))
+    elseif g.h == "enlace" then
+        local p = doc:pantalla_en(g.ux or g.x, g.uy or g.y)
+        local mia = g.de and doc:pantalla_en(g.de.x + g.de.w / 2, g.de.y + g.de.h / 2)
+        if g.moviendo and g.de and p and p ~= mia then
+            self:hecho(doc:cambiar(g.de.id, { va = p.id }))
+        else
+            self.info = "El enlace tiene que acabar en otra pantalla"
+            self:repintar()
+        end
+    elseif n and g.moviendo and g.sale then
+        if g.asa then self:hecho(doc:cambiar(n.id, g.sale))
+        else self:hecho(doc:mover(n.id, g.sale.x - n.x, g.sale.y - n.y)) end
+    end
+end
+
+-- Lo dibujado desde la ultima pausa pasa a piezas (o a tinta, si se escribe)
+function V:terminar(callado)
+    UIManager:unschedule(self._reconocer)
+    local l = self.trazos
+    if #l == 0 then return end
+    if not callado and L.abajo then return end
+    self.trazos = {}
+    local x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
+    for _, p in ipairs(l) do
+        for i = 1, #p, 3 do
+            x0, x1, y0, y1 = math.min(x0, p[i]), math.max(x1, p[i]), math.min(y0, p[i + 1]), math.max(y1, p[i + 1])
+        end
+    end
+    local n, aviso, sin_cambio
+    if l.h == "lapiz" then
+        local d = {}
+        for k, p in ipairs(l) do
+            local q = {}
+            for i = 1, #p, 3 do
+                -- Con dos decimales basta, y el fichero ocupa la mitad
+                q[i], q[i + 1], q[i + 2] = K.redondo(p[i] - x0, .01), K.redondo(p[i + 1] - y0, .01), K.redondo(p[i + 2], .01)
+            end
+            d[k] = q
+        end
+        self.doc:poner{ t = "tinta", x = x0, y = y0, w = x1 - x0, h = y1 - y0, p = d }
+    else
+        local d = {}
+        for k, p in ipairs(l) do
+            local q = {}
+            for i = 1, #p, 3 do q[#q + 1], q[#q + 2] = p[i], p[i + 1] end
+            d[k] = q
+        end
+        local antes = self.doc.nodos
+        n, aviso = self.doc:boceto(d)
+        sin_cambio = self.doc.nodos == antes
+    end
+    if callado or self.cerrada then return end
+    -- Los trazos, y lo que ocupe la pieza que ha salido o se ha borrado
+    local m = 4
+    if sin_cambio then
+        self:elegida(n, x0 - m, y0 - m, x1 + m, y1 + m)
+    else
+        self:hecho(n, x0 - m, y0 - m, x1 + m, y1 + m)
+    end
+    if aviso then self.info = aviso end
+end
+
+function V:borrar_en(x, y)
+    local n = self.doc:tocar(x, y, S(4) / self.t.ppm)
+    if not n or n.t == "pantalla" then return end  -- las pantallas, solo desde Borrar
+    self.doc:quitar(n.id)
+    self:hecho(nil, self:caja_marco(n))
+end
+
+------------------------------------------------------------------
+-- Acciones
+------------------------------------------------------------------
+function V:historia(que)
+    if self.gesto then return end
+    self:terminar()
+    if self.doc[que](self.doc) then self:hecho(nil) end
+end
+
+function V:editar(campos)
+    local n = self.selec
+    if n then self:hecho(self.doc:cambiar(n.id, campos), self:caja_marco(n)) end
+end
+
+function V:a_tipo(t)
+    local n = self.selec
+    if n then self:hecho(self.doc:cambiar_tipo(n.id, t), self:caja_marco(n)) end
+end
+
+function V:cambiar_variante()
+    local n = self.selec
+    if not n then return end
+    local vs = K.VARIANTES[n.t]
+    self:editar{ e = (n.e or vs[1]) == vs[1] and vs[2] or false }
+end
+
+-- Dialogo con todas las piezas, en tres columnas
+function V:paleta(titulo, ya, al_elegir)
+    local d
+    local filas = {}
+    for i, t in ipairs(K.PALETA) do
+        if i % 3 == 1 then filas[#filas + 1] = {} end
+        table.insert(filas[#filas], { text = (t == ya and "✓ " or "") .. K.TIPOS[t][1], callback = function()
+            UIManager:close(d)
+            al_elegir(t)
+        end })
+    end
+    d = ButtonDialog:new{ title = titulo, title_align = "center", width_factor = 0.7, buttons = filas }
+    UIManager:show(d)
+end
+
+function V:elegir_tipo()
+    if self.selec then self:paleta("Cambiar por", self.selec.t, function(t) self:a_tipo(t) end) end
+end
+
+function V:usar_pieza(t)
+    self.op.pieza = t
+    self:recordar()
+    self:redibujar()
+end
+
+function V:elegir_pieza()
+    self:paleta("Pieza", self.op.pieza, function(t) self:usar_pieza(t) end)
+end
+
+function V:editar_texto()
+    local n = self.selec
+    if not n then return end
+    local titulo = n.t == "pantalla" and "Nombre de la pantalla"
+        or (n.t == "lista" or n.t == "pestanas") and "Elementos, separados por comas"
+        or n.t == "imagen" and "Qué se ve en la imagen" or n.t == "icono" and "Qué icono es" or "Texto"
+    self:pedir_texto(titulo, n.s, function(s)
+        local campos = { s = s ~= "" and s or false }
+        if n.t == "casilla" or n.t == "interruptor" then  -- sitio para el rotulo
+            campos.w = math.max(n.w, (n.t == "casilla" and 34 or 60) + #s * 9)
+        end
+        self:editar(campos)
+    end, true)
+end
+
+function V:editar_nota()
+    local n = self.selec
+    if not n then return end
+    self:pedir_texto("Nota para la IA: qué hace, de dónde salen los datos…", n.n, function(s)
+        self:editar{ n = s ~= "" and s or false }
+    end, true)
+end
+
+function V:duplicar()
+    if self.selec then self:hecho(self.doc:duplicar(self.selec.id)) end
+end
+
+function V:borrar()
+    local n = self.selec
+    if not n then return end
+    self.doc:quitar(n.id)
+    self:hecho(nil)
+end
+
+function V:ir_a(p)
+    local z = self.zoom
+    -- Que quepa a lo ancho; si no, un paso mas lejos
+    while z > 0.25 and (p.w + 24) * self.PPM * z > self.t.w do z = z / 2 end
+    local alto = self.t.h / self.PPM / z
+    self:poner_zoom(z, p.x + p.w / 2, p.h + 60 > alto and p.y - 40 + alto / 2 or p.y + p.h / 2)
+end
+
+function V:anadir_pantalla()
+    local l = {}
+    for _, a in ipairs(K.APARATOS) do l[#l + 1] = { a[1], ("%s · %d × %d"):format(a[2], a[3], a[4]) } end
+    self:opciones("Pantalla nueva", l, nil, function(a)
+        self:terminar()
+        local n = self.doc:nueva_pantalla(a)
+        self:cambiado()
+        self.selec, self.info = nil, "Dibuja la pantalla nueva"
+        self:ir_a(n)
+    end)
+end
+
+-- El boton de capas de Dibujo, aqui, es el indice de pantallas
+function V:capas()
+    self:terminar()
+    local l = {}
+    for _, n in ipairs(self.doc.nodos) do if n.t == "pantalla" then l[#l + 1] = { n.id, "Ir a «" .. (n.s or "Pantalla") .. "»" } end end
+    l[#l + 1] = { 0, "Verlas todas" }
+    l[#l + 1] = { -1, "Añadir pantalla…" }
+    self:opciones("Pantallas", l, nil, function(v)
+        if v == 0 then self:ver_todo() elseif v == -1 then self:anadir_pantalla() else
+            self.zoom = 1
+            self:ir_a(self.doc:nodo(v))
+        end
+    end)
+end
+
+function V:menu()
+    self:terminar()
+    local d
+    local function fila(t, fn)
+        return { { text = t, align = "left", callback = function()
+            UIManager:close(d)
+            fn()
+        end } }
+    end
+    d = ButtonDialog:new{ width_factor = 0.6, buttons = {
+        fila("Kraft nuevo", function() self:nuevo_kraft() end),
+        fila("Dibujo nuevo", function() self:cambiar_dibujo(nil) end),
+        fila("Abrir…", function() self:abrir_otro() end),
+        fila("Cambiar nombre…", function() self:renombrar() end),
+        fila("Ver todas las pantallas", function() self:ver_todo() end),
+        fila("Exportar para una IA (texto y PNG)", function() self:exportar() end),
+        fila("Cómo se dibuja", function() self:ayuda() end),
+    } }
+    UIManager:show(d)
+end
+
+function V:ayuda()
+    UIManager:show(InfoMessage:new{ text = [[
+Dibuja a mano y para un momento: cada forma se convierte en una pieza.
+
+Rectángulo: botón, caja o barra, según el tamaño y el sitio
+Rectángulo con una equis: imagen
+Raya u onda: texto; de lado a lado, separador
+Círculo: icono
+Cuadrado pequeño: casilla
+Raya de una pieza a otra pantalla: enlace
+Rectángulo grande fuera: pantalla nueva
+Tachar en zigzag: borrar
+
+Si sale otra cosa, cámbiala en la barra de arriba. Con «Escribir a mano» pones los textos con tu letra, y con «Nota» le explicas algo a la IA.]] })
+end
+
+function V:exportar()
+    self:terminar()
+    local ok, dir = pcall(F.exportar, self.doc)
+    if not ok then require("logger").warn("[kraft]", dir) end
+    local n = F.nombre_fichero(self.doc)
+    UIManager:show(InfoMessage:new{ text = ok and dir
+        and ("Guardado en la carpeta Dibujos del Kindle:\n\n%s.md\n%s.png\n\nDale los dos a la IA: el texto lleva la estructura y la imagen, lo escrito a mano."):format(n, n)
+        or "No se pudo exportar." })
+end
+
+function V:a_claude()
+    self:terminar()
+    local piezas = 0
+    for _, n in ipairs(self.doc.nodos) do if n.t ~= "pantalla" then piezas = piezas + 1 end end
+    if piezas == 0 then
+        return UIManager:show(InfoMessage:new{ text = "Dibuja algo antes de mandarlo.", timeout = 3 })
+    end
+    self:guardar()
+    local texto = self.doc:texto()
+    local ruta = app.datos .. "/para-claude.png"
+    if not F.png(self.doc, ruta, 2000) then
+        return UIManager:show(InfoMessage:new{ text = "No se pudo preparar la maqueta.", timeout = 3 })
+    end
+    local function mandar()
+        app.claude{
+            nombre = F.nombre_fichero(self.doc) .. " (Kraft)", ruta = ruta, contexto = texto,
+            preguntas = {
+                { "Entiéndela", "Explica en pocas líneas qué app es, qué hace cada pantalla y cómo se navega. Di qué no queda claro." },
+                { "Revisa", "Revisa esta interfaz: los problemas de uso más importantes y cómo arreglarlos, por orden." },
+                { "Tres conceptos", "Propón tres conceptos distintos para esta interfaz. De cada uno, la idea, qué cambia en cada pantalla (cita los #id) y para quién sería mejor." },
+                { "Qué falta", "¿Qué pantallas, estados o piezas faltan para que esto funcione de verdad?" },
+            },
+        }
+    end
+    if #texto <= MAX_CONTEXTO then return mandar() end
+    UIManager:show(ConfirmBox:new{
+        text = "La maqueta es muy grande para mandarla con su texto. ¿Mandar solo la imagen? Para tenerlo todo, usa Exportar.",
+        ok_text = "Solo la imagen",
+        ok_callback = function() texto = nil mandar() end })
+end
+
+return V
