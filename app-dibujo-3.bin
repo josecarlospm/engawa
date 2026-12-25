@@ -535,7 +535,7 @@ return D
   "id": "dibujo",
   "nombre": "Dibujo",
   "resumen": "Planos a escala con el lápiz y, con Kraft, maquetas de interfaces listas para una IA.",
-  "version": 2,
+  "version": 3,
   "engawa_min": 2026122303
 }
 <?xml version="1.0" encoding="UTF-8"?>
@@ -823,6 +823,7 @@ prueba sin KOReader (pruebas/kraft.lua).
 Pieza: { id, t = tipo, x, y, w, h } y, si hacen falta:
   s = texto o nombre     e = variante (K.VARIANTES)     n = nota para la IA
   va = id de la pantalla a la que lleva
+  de = id del original, en la version de una pantalla para otro tamano
   d = aparato (pantallas)   p = { { x, y, k, ... }, ... } trazos (tinta),
                             respecto a la esquina de la pieza
 Las piezas no se modifican: cada cambio pone una copia en una lista nueva,
@@ -848,10 +849,16 @@ K.TIPOS = {
     interruptor = { "Interruptor", 48, 28 }, lista = { "Lista", 320, 224 }, barra = { "Barra", 390, 56 },
     pestanas = { "Pestañas", 390, 64 }, separador = { "Separador", 200, 8 }, nota = { "Nota", 160, 96 },
     tinta = { "A mano", 0, 0 },
+    -- De paginas web
+    menu = { "Menú", 1440, 72 }, tarjetas = { "Tarjetas", 720, 280 }, tabla = { "Tabla", 720, 288 },
+    pie = { "Pie", 1440, 200 },
 }
 -- Las que se eligen al anadir, en este orden
 K.PALETA = { "boton", "campo", "texto", "titulo", "imagen", "icono", "caja", "lista", "barra", "pestanas",
-             "casilla", "interruptor", "separador", "nota" }
+             "casilla", "interruptor", "separador", "menu", "tarjetas", "tabla", "pie", "nota" }
+-- Llevan varios elementos en `s`, separados por comas
+K.VARIOS = { lista = true, pestanas = true, menu = true, tarjetas = true, tabla = true, pie = true }
+K.DESTINOS = { { "app", "App móvil", "movil" }, { "web", "Página web", "escritorio" }, { "ambos", "Web y app", "escritorio" } }
 K.APARATOS = { { "movil", "Móvil", 390, 844 }, { "tableta", "Tableta", 820, 1180 },
                { "escritorio", "Escritorio", 1440, 900 }, { "kindle", "Kindle Scribe", 620, 827 } }
 -- La primera es la normal
@@ -863,24 +870,27 @@ K.VARIANTES = {
 -- Con que se suele confundir cada una al dibujarla
 K.PARECIDAS = {
     boton = { "campo", "caja", "interruptor" }, campo = { "boton", "caja", "texto" },
-    caja = { "imagen", "lista", "campo" }, imagen = { "caja", "icono", "lista" },
+    caja = { "imagen", "lista", "tarjetas", "tabla" }, imagen = { "caja", "icono", "lista" },
     texto = { "titulo", "separador", "campo" }, titulo = { "texto", "separador", "campo" },
     separador = { "texto", "titulo" }, icono = { "imagen", "casilla", "boton" },
     casilla = { "icono", "interruptor", "boton" }, interruptor = { "boton", "casilla", "icono" },
-    barra = { "caja", "campo", "pestanas" }, pestanas = { "barra", "caja", "boton" },
+    menu = { "barra", "caja", "pestanas" }, tarjetas = { "lista", "tabla", "caja" },
+    tabla = { "tarjetas", "lista", "caja" }, pie = { "caja", "menu", "pestanas" },
+    barra = { "menu", "caja", "campo" }, pestanas = { "barra", "caja", "boton" },
     lista = { "caja", "imagen" }, nota = { "caja" },
 }
-local CONTIENE = { pantalla = true, caja = true, barra = true, pestanas = true, lista = true }
+local CONTIENE = { pantalla = true, caja = true, barra = true, pestanas = true, lista = true,
+                   menu = true, tarjetas = true, pie = true }
 
-function K.nuevo(nombre)
-    return setmetatable({ nombre = nombre or "Kraft", nodos = {}, sig = 1, hechas = {}, deshechas = {}, cambios = 0 }, K)
+function K.nuevo(nombre, destino)
+    return setmetatable({ nombre = nombre or "Kraft", destino = destino or "app", nodos = {}, sig = 1, hechas = {}, deshechas = {}, cambios = 0 }, K)
 end
 
 ------------------------------------------------------------------
 -- Guardar y abrir
 ------------------------------------------------------------------
 function K:tabla()
-    return { formato = 1, tipo = "kraft", nombre = self.nombre, nodos = self.nodos }
+    return { formato = 1, tipo = "kraft", nombre = self.nombre, destino = self.destino, estilo = self.estilo, nodos = self.nodos }
 end
 
 local function num(v) return type(v) == "number" and v == v and abs(v) < 1e6 end
@@ -901,6 +911,8 @@ end
 function K.de_tabla(t)
     if type(t) ~= "table" or type(t.nodos) ~= "table" then return nil end
     local d = K.nuevo(type(t.nombre) == "string" and t.nombre or nil)
+    if type(t.estilo) == "string" and t.estilo ~= "" then d.estilo = t.estilo end
+    for _, v in ipairs(K.DESTINOS) do if v[1] == t.destino then d.destino = v[1] end end
     local por_id = {}
     for _, n in ipairs(t.nodos) do
         if valida(n) and not por_id[n.id] then
@@ -911,6 +923,7 @@ function K.de_tabla(t)
     end
     for _, n in ipairs(d.nodos) do
         if n.va ~= nil and not (por_id[n.va] and por_id[n.va].t == "pantalla") then n.va = nil end
+        if n.de ~= nil and (n.de == n.id or not por_id[n.de]) then n.de = nil end
     end
     return d
 end
@@ -982,7 +995,8 @@ end
 local function borrar(self, ids)
     filtrar(self, function(n)
         if ids[n.id] then return nil end
-        if n.va and ids[n.va] then return con(n, { va = false }) end
+        local va, de = n.va and ids[n.va], n.de and ids[n.de]
+        if va or de then return con(n, { va = not va and n.va, de = not de and n.de }) end
         return n
     end)
 end
@@ -1059,6 +1073,35 @@ function K:cambiar_tipo(id, t)
     elseif t == "casilla" then h = 24
     elseif n.t == "separador" then h = max(h, 48) end
     return self:cambiar(id, { t = t, e = false, w = w, h = h })
+end
+
+-- Una pantalla mas alta (o mas baja, sin cortar nada); lo que esta pegado al
+-- borde de abajo se queda pegado
+function K:alargar(id, cuanto)
+    local p = self:nodo(id)
+    local dentro, fondo, tope = self:dentro(p), p.y + p.h, p.y + 200
+    local pegado = {}
+    for i in pairs(dentro) do
+        local n = self:nodo(i)
+        if (n.t == "pie" or n.t == "pestanas") and n.y + n.h >= fondo - 4 then
+            pegado[i] = true
+            for k in pairs(self:dentro(n)) do pegado[k] = true end
+        end
+    end
+    local alto = 0
+    for i in pairs(dentro) do
+        local n = self:nodo(i)
+        if not pegado[i] then tope = max(tope, n.y + n.h) else alto = max(alto, fondo - n.y) end
+    end
+    cuanto = max(cuanto, tope + alto - fondo)
+    if cuanto == 0 then return p end
+    self:lote(function()
+        filtrar(self, function(n)
+            if n.id == id then return con(n, { h = n.h + cuanto }) end
+            return pegado[n.id] and con(n, { y = n.y + cuanto }) or n
+        end)
+    end)
+    return self:nodo(id)
 end
 
 function K:hueco_pantalla()
@@ -1174,6 +1217,125 @@ function K:dentro(n)
     return r
 end
 
+-- La misma pantalla para otro aparato. Al estrechar, cada cosa pasa debajo de
+-- la anterior a todo lo ancho; al ensanchar, se copia centrada. Es un punto de
+-- partida: las piezas recuerdan de cual vienen (`de`), y la IA sabe que es una
+-- sola pagina que se adapta.
+function K:adaptar(id, aparato)
+    local p = self:nodo(id)
+    local arbol = self:arbol()
+    return self:lote(function()
+        local q = self:nueva_pantalla(aparato)
+        q = poner_campos(self, q.id, { s = p.s, n = p.n, de = p.de or p.id })
+        local estrecha = q.w < p.w
+        local M = 16
+        local function copia(n, x, y, w, h, t)
+            return anadir(self, con(n, { x = x, y = y, w = w, h = h, t = t or n.t, de = n.de or n.id }))
+        end
+        local function con_todo(n, dx, dy)
+            copia(n, n.x + dx, n.y + dy, n.w, n.h)
+            for _, v in ipairs(arbol[n.id] or {}) do con_todo(v, dx, dy) end
+        end
+        if not estrecha then
+            local dx, dy = q.x + (q.w - p.w) / 2 - p.x, q.y - p.y
+            for _, n in ipairs(arbol[p.id] or {}) do
+                if n.t == "barra" or n.t == "pestanas" then
+                    -- De app a web: la barra y las pestanas son el menu y el pie
+                    if n.t == "barra" then copia(n, q.x, q.y, q.w, 72, "menu") end
+                    for _, v in ipairs(arbol[n.id] or {}) do con_todo(v, dx, dy) end
+                else
+                    con_todo(n, dx, dy)
+                end
+            end
+            return self:nodo(q.id)
+        end
+        local apilar
+        -- Una pieza en el hueco (x, w), a partir de y. Devuelve donde acaba.
+        local function colocar(n, x, y, w)
+            local hijos = arbol[n.id] or {}
+            local solo_tinta = #hijos > 0
+            for _, v in ipairs(hijos) do if v.t ~= "tinta" then solo_tinta = false end end
+            if n.t == "tinta" or #hijos > 0 and solo_tinta then
+                con_todo(n, x - n.x, y - n.y)
+                return y + n.h
+            end
+            if n.t == "menu" or n.t == "barra" then
+                copia(n, q.x, y, q.w, 56)
+                return y + 56
+            end
+            if n.t == "pie" or n.t == "pestanas" then
+                if n.t == "pie" and #hijos > 0 then
+                    local caja = copia(n, q.x, y, q.w, n.h)
+                    local fin = apilar(hijos, x, y + M, w) + M
+                    poner_campos(self, caja.id, { h = fin - y })
+                    return fin
+                end
+                local h = n.t == "pie" and max(120, n.h) or 64
+                copia(n, q.x, y, q.w, h)
+                return y + h
+            end
+            if n.t == "caja" and #hijos > 0 then
+                local caja = copia(n, x, y, w, n.h)
+                local fin = apilar(hijos, x + M, y + M, w - 2 * M) + M
+                poner_campos(self, caja.id, { h = fin - y })
+                return fin
+            end
+            local ancho, h = min(w, n.w), n.h
+            if n.t == "texto" then
+                ancho, h = w, max(24, min(12, math.ceil(n.h / 24 * n.w / w)) * 24)
+            elseif n.t == "titulo" then
+                ancho, h = w, n.w > w and 80 or n.h
+            elseif n.t == "imagen" then
+                ancho = n.w > 120 and w or ancho
+                h = max(48, K.redondo(n.h * ancho / n.w, 8))
+            elseif n.t == "tarjetas" then
+                -- Una debajo de otra
+                ancho, h = w, 200 * max(1, #K.elementos(n.s) > 0 and #K.elementos(n.s) or floor(n.w / 260))
+            elseif n.t ~= "icono" and n.t ~= "casilla" and n.t ~= "interruptor" then
+                ancho = w
+            end
+            copia(n, x, y, ancho, h)
+            return y + h
+        end
+        apilar = function(l, x, y, w)
+            local function bajar(g, y0)
+                if not g.dir then return colocar(g, x, y0, w) end
+                -- Las filas de piezas pequenas caben tal cual
+                if g.dir == "fila" then
+                    local suma, alto = 0, 0
+                    for i = 1, #g do
+                        if g[i].dir or arbol[g[i].id] or g[i].w > 0.6 * w then suma = huge break end
+                        suma, alto = suma + g[i].w + (i > 1 and M or 0), max(alto, g[i].h)
+                    end
+                    if suma <= w then
+                        local x0 = x
+                        for i = 1, #g do
+                            copia(g[i], x0, y0 + (alto - g[i].h) / 2, g[i].w, g[i].h)
+                            x0 = x0 + g[i].w + M
+                        end
+                        return y0 + alto
+                    end
+                end
+                for i = 1, #g do y0 = bajar(g[i], y0) + (i < #g and M or 0) end
+                return y0
+            end
+            return bajar(K.repartir(l), y)
+        end
+        local hijos = arbol[p.id]
+        if hijos then
+            local primero = K.repartir(hijos)
+            while primero.dir do primero = primero[1] end
+            local arriba = (primero.t == "menu" or primero.t == "barra") and 0 or M
+            local fin = apilar(hijos, q.x + M, q.y + arriba, q.w - 2 * M)
+            local ultimo = K.repartir(hijos)
+            while ultimo.dir do ultimo = ultimo[#ultimo] end
+            fin = fin + ((ultimo.t == "pie" or ultimo.t == "pestanas") and 0 or M)
+            poner_campos(self, q.id, { h = max(q.h, math.ceil((fin - q.y) / 8) * 8) })
+        end
+        return self:nodo(q.id)
+    end)
+end
+
 -- Coordenada ajustada en un eje ("x" o "y") y si la atrae algun borde
 local LARGO = { x = "w", y = "h" }
 function K:iman(v, eje, pant, salvo, radio)
@@ -1230,6 +1392,9 @@ end
 ------------------------------------------------------------------
 local function rect_de(m) return { x = m.x0, y = m.y0, w = m.w, h = m.h } end
 
+-- En una pantalla ancha, vista de lejos, lo dibujado sale mas grande
+local function escala(pant) return pant and pant.w > 1000 and 1.6 or pant and pant.w > 600 and 1.3 or 1 end
+
 -- Que es un rectangulo segun su tamano y donde esta
 function K:clasificar(r)
     local pant = self:pantalla_en(centro(r))
@@ -1240,15 +1405,18 @@ function K:clasificar(r)
     for id in pairs(self:dentro{ t = "caja", id = 0, x = r.x, y = r.y, w = r.w, h = r.h }) do
         if self:nodo(id).t ~= "tinta" then return "caja", pant end
     end
-    if r.w >= 0.85 * pant.w and r.h <= 110 then
-        if r.y - pant.y <= 48 then return "barra", pant end
-        if pant.y + pant.h - r.y - r.h <= 48 then return "pestanas", pant end
+    local e, web = escala(pant), pant.w > 1000
+    if r.w >= 0.85 * pant.w then
+        if r.h <= 110 * e and r.y - pant.y <= 48 * e then return web and "menu" or "barra", pant end
+        if r.h <= (web and 440 or 110) and pant.y + pant.h - r.y - r.h <= 48 * e then
+            return web and "pie" or "pestanas", pant
+        end
     end
     local prop = r.w / r.h
-    if r.w <= 34 and r.h <= 34 then return "casilla", pant end
-    if r.h <= 34 and prop >= 1.4 and r.w <= 68 then return "interruptor", pant end
-    if r.w <= 64 and r.h <= 64 and prop < 1.4 then return "icono", pant end
-    if r.h <= 68 and prop >= 1.4 then return "boton", pant end
+    if r.w <= 34 * e and r.h <= 34 * e then return "casilla", pant end
+    if r.h <= 34 * e and prop >= 1.4 and r.w <= 68 * e then return "interruptor", pant end
+    if r.w <= 64 * e and r.h <= 64 * e and prop < 1.4 then return "icono", pant end
+    if r.h <= 68 * e and prop >= 1.4 and not (web and r.w > 560) then return "boton", pant end
     return "caja", pant
 end
 
@@ -1264,9 +1432,9 @@ function K:de_rectangulo(m)
         return self:nueva_pantalla(mejor, K.redondo(r.x, 32), K.redondo(r.y, 32))
     end
     local c = self:encajar(m.x0, m.y0, m.x1, m.y1)
-    if t == "barra" then
+    if t == "barra" or t == "menu" then
         c = { x = pant.x, y = pant.y, w = pant.w, h = max(48, K.redondo(r.y + r.h - pant.y, 8)) }
-    elseif t == "pestanas" then
+    elseif t == "pestanas" or t == "pie" then
         local h = max(48, K.redondo(pant.y + pant.h - r.y, 8))
         c = { x = pant.x, y = pant.y + pant.h - h, w = pant.w, h = h }
     elseif t == "casilla" then c.w, c.h = 24, 24
@@ -1284,13 +1452,14 @@ function K:de_raya(m, onda)
     if not onda and pant and m.w >= 0.9 * pant.w then
         return anadir(self, { t = "separador", x = c.x, w = c.w, y = K.redondo(cy - pant.y, 8) + pant.y - 4, h = 8 })
     end
-    if onda and m.h >= 26 then
+    local e = escala(pant)
+    if onda and m.h >= 26 * e then
         return anadir(self, { t = "titulo", x = c.x, w = c.w, y = K.redondo(cy - 20, 4), h = 40 })
     end
     -- Otra linea justo debajo de un texto es el mismo parrafo
     for _, n in ipairs(self.nodos) do
         local hueco = cy - n.y - n.h
-        if n.t == "texto" and not n.s and abs(n.x - c.x) <= 20 and hueco > -6 and hueco < 34 then
+        if n.t == "texto" and not n.s and abs(n.x - c.x) <= 20 * e and hueco > -6 and hueco < 34 * e then
             return poner_campos(self, n.id, { h = n.h + 24, w = max(n.w, c.w) })
         end
     end
@@ -1428,6 +1597,12 @@ function K.repartir(l)
     return g
 end
 
+local DESTINO = {
+    app = "app móvil.",
+    web = "página web adaptable. Las pantallas con un «=» son la misma página a otro ancho, no otra página.",
+    ambos = "página web adaptable y app móvil, con el mismo contenido y navegación. Escritorio y Tableta son la web; Móvil vale para la web estrecha y para la app.",
+}
+
 local function comillas(s) return '"' .. (s:gsub("%s+", " "):gsub('"', "'")) .. '"' end
 local function entero(v) return ("%d"):format(floor(v + 0.5)) end
 
@@ -1444,7 +1619,15 @@ function K:texto()
         "- «nota» es una indicación del autor, no texto de la interfaz.",
         "- «a mano» es escritura a lápiz: su contenido está en la imagen, marcado con el mismo #id.",
         "- Sin texto entre comillas, el contenido está por decidir.",
+        "- «= #id» es la misma pieza que otra, en la versión de la pantalla para otro tamaño.",
+        "- En listas, menús, tarjetas, tablas y pies, lo que va entre corchetes son sus elementos (en una tabla, las columnas; en un menú, el primero es la marca).",
+        "",
+        "Destino: " .. DESTINO[self.destino],
     }
+    if self.estilo then
+        r[#r + 1] = ""
+        r[#r + 1] = "Estilo, según el autor: " .. comillas(self.estilo)
+    end
     local pantallas, flujo = {}, {}
     for _, n in ipairs(self.nodos) do if n.t == "pantalla" then pantallas[#pantallas + 1] = n end end
     table.sort(pantallas, function(a, b)
@@ -1460,7 +1643,7 @@ function K:texto()
         local hijos = arbol[n.id] or {}
         local t = { ("  "):rep(nivel) .. "- " .. K.TIPOS[n.t][1]:lower() .. " #" .. n.id }
         if n.s then
-            if n.t == "lista" or n.t == "pestanas" then
+            if K.VARIOS[n.t] then
                 local e = {}
                 for _, v in ipairs(K.elementos(n.s)) do e[#e + 1] = comillas(v) end
                 t[#t + 1] = "[" .. table.concat(e, ", ") .. "]"
@@ -1472,10 +1655,10 @@ function K:texto()
         if vs and (n.e or n.t ~= "texto" and n.t ~= "titulo") then t[#t + 1] = "(" .. (n.e or vs[1]) .. ")" end
         if n.t == "texto" and not n.s and n.h >= 48 then t[#t + 1] = ("(%d líneas)"):format(floor(n.h / 24)) end
         t[#t + 1] = ("%s,%s %s×%s"):format(entero(n.x - ox), entero(n.y - oy), entero(n.w), entero(n.h))
-        local l = table.concat(t, " ") .. va(n)
+        local l = table.concat(t, " ") .. (n.de and " = #" .. n.de or "") .. va(n)
         if n.n then l = l .. " · nota: " .. comillas(n.n) end
         r[#r + 1] = l
-        if n.va then flujo[#flujo + 1] = { n, donde } end
+        if n.va and not n.de then flujo[#flujo + 1] = { n, donde } end
         if #hijos > 0 then escribir(K.repartir(hijos), nivel + 1, ox, oy, donde) end
     end
     escribir = function(g, nivel, ox, oy, donde, raiz)
@@ -1491,11 +1674,11 @@ function K:texto()
         local ap = "Pantalla"
         for _, a in ipairs(K.APARATOS) do if a[1] == p.d then ap = a[2] end end
         r[#r + 1] = ""
-        r[#r + 1] = ("## Pantalla #%d %s · %s %s×%s%s"):format(p.id, comillas(p.s or "Pantalla"), ap,
-            entero(p.w), entero(p.h), va(p))
+        r[#r + 1] = ("## Pantalla #%d %s · %s %s×%s%s%s"):format(p.id, comillas(p.s or "Pantalla"), ap,
+            entero(p.w), entero(p.h), p.de and (" = #%d a otro ancho"):format(p.de) or "", va(p))
         if p.n then r[#r + 1] = "nota: " .. comillas(p.n) end
         r[#r + 1] = ""
-        if p.va then flujo[#flujo + 1] = { p, p } end
+        if p.va and not p.de then flujo[#flujo + 1] = { p, p } end
         if arbol[p.id] then escribir(K.repartir(arbol[p.id]), 0, p.x, p.y, p) else r[#r + 1] = "(vacía)" end
     end
     local fuera = {}
@@ -1516,7 +1699,43 @@ function K:texto()
                 K.TIPOS[n.t][1]:lower(), n.id, n.s and " " .. comillas(n.s) or "", va(n))
         end
     end
+    local faltan = self:pendientes()
+    if #faltan > 0 then
+        r[#r + 1] = ""
+        r[#r + 1] = "## Por decidir"
+        r[#r + 1] = ""
+        r[#r + 1] = "El autor no lo ha definido. Propón algo razonable y dilo, o pregunta si cambia lo que hay que construir."
+        r[#r + 1] = ""
+        for _, f in ipairs(faltan) do r[#r + 1] = "- " .. f end
+    end
     return table.concat(r, "\n") .. "\n"
+end
+
+-- Lo que le falta a la maqueta para poder construirla, en frases
+function K:pendientes()
+    local arbol = self:arbol()
+    local r, sin_texto, sin_destino = {}, {}, {}
+    if not self.estilo then r[1] = "El estilo: qué es, a quién va, qué sensación tiene que dar." end
+    local llegan, primera = {}, nil
+    for _, n in ipairs(self.nodos) do if n.va then llegan[n.va] = true end end
+    for _, n in ipairs(self.nodos) do
+        if n.t == "pantalla" then
+            primera = primera or n.id
+            if not arbol[n.id] then r[#r + 1] = ("La pantalla #%d %s está vacía."):format(n.id, comillas(n.s or "Pantalla")) end
+            if n.id ~= primera and not n.de and not llegan[n.id] then
+                r[#r + 1] = ("Nada lleva a la pantalla #%d %s."):format(n.id, comillas(n.s or "Pantalla"))
+            end
+        elseif not n.de then
+            local escrito = n.s or n.n
+            for _, v in ipairs(arbol[n.id] or {}) do escrito = escrito or v.t == "tinta" end
+            if not escrito and n.t ~= "caja" and n.t ~= "separador" and n.t ~= "tinta" and n.t ~= "nota"
+               and not (CONTIENE[n.t] and arbol[n.id]) then sin_texto[#sin_texto + 1] = "#" .. n.id end
+            if n.t == "boton" and not n.va and not n.n then sin_destino[#sin_destino + 1] = "#" .. n.id end
+        end
+    end
+    if #sin_texto > 0 then r[#r + 1] = "Sin contenido: " .. table.concat(sin_texto, ", ") .. "." end
+    if #sin_destino > 0 then r[#r + 1] = "Botones sin decir qué hacen: " .. table.concat(sin_destino, ", ") .. "." end
+    return r
 end
 
 -- "Inicio, Buscar, Perfil" -> lista
@@ -1840,7 +2059,7 @@ local PINTA = {}
 
 function PINTA:pantalla(n)
     self:marco(n.x, n.y, n.w, n.h, n.d == "movil" and 14 or 4, 2, NEGRO, BLANCO)
-    self:letra((n.s or "Pantalla") .. "  #" .. n.id, n.x + 4, n.y - 28, n.w - 8, 24, 15, NEGRO, true)
+    self:letra((n.s or "Pantalla") .. "  #" .. n.id .. (n.de and "  =  #" .. n.de or ""), n.x + 4, n.y - 28, n.w - 8, 24, 15, NEGRO, true)
 end
 function PINTA:caja(n) self:marco(n.x, n.y, n.w, n.h, 8, 1.5, NEGRO, BLANCO)
     if n.s then self:letra(n.s, n.x + 10, n.y + 4, n.w - 20, 24, 14, GRIS) end
@@ -1933,6 +2152,83 @@ function PINTA:pestanas(n)
         self:marco(x + (w - l) / 2, n.y + n.h * 0.16, l, l, 6, 1.5, NEGRO, i == 1 and NEGRO or BLANCO)
         if e[i] then self:letra(e[i], x + 2, n.y + n.h * 0.55, w - 4, n.h * 0.4, 12, NEGRO, i == 1, "centro")
         else self:relleno(x + w * 0.3, n.y + n.h * 0.76, w * 0.4, 6) end
+    end
+end
+function PINTA:menu(n)
+    self:marco(n.x, n.y, n.w, n.h, 0, 1.5, NEGRO, BLANCO)
+    local e = K.elementos(n.s)
+    local m = n.w > 600 and 40 or 16
+    local y = n.y + n.h / 2
+    if e[1] then self:letra(e[1], n.x + m, n.y, n.w * (n.w > 600 and 0.3 or 0.7), n.h, 22, NEGRO, true)
+    elseif not self:escrita(n) then self:relleno(n.x + m, y, min(120, n.w * 0.3), 13, GRIS) end
+    if n.w <= 600 then  -- estrecho: el menu va plegado
+        for k = -1, 1 do self:raya(n.x + n.w - m - 22, y + k * 7, n.x + n.w - m, y + k * 7, 2) end
+        return
+    end
+    local x = n.x + n.w - m
+    for i = max(4, #e), 2, -1 do
+        if e[i] then
+            local w = #e[i] * 9 + 8
+            x = x - w
+            self:letra(e[i], x, n.y, w, n.h, 17)
+        elseif #e == 0 and not self:escrita(n) then
+            x = x - 80
+            self:relleno(x, y, 80, 8)
+        else x = x + 32 end
+        x = x - 32
+    end
+end
+function PINTA:tarjetas(n)
+    local e = K.elementos(n.s)
+    local estrecho = n.w < 480
+    local k = #e > 0 and #e or max(1, estrecho and floor(n.h / 200 + 0.3) or floor(n.w / 260))
+    local sep = 16
+    local w, h = estrecho and n.w or (n.w - sep * (k - 1)) / k, estrecho and (n.h - sep * (k - 1)) / k or n.h
+    for i = 1, k do
+        local x, y = estrecho and n.x or n.x + (i - 1) * (w + sep), estrecho and n.y + (i - 1) * (h + sep) or n.y
+        self:marco(x, y, w, h, 8, 1.5, NEGRO, BLANCO)
+        local a = h * 0.5
+        self:raya(x, y + a, x + w, y + a, 1, GRIS)
+        self:raya(x + 6, y + 4, x + w - 6, y + a - 2, 1, GRIS)
+        self:raya(x + w - 6, y + 4, x + 6, y + a - 2, 1, GRIS)
+        if e[i] then self:letra(e[i], x + 14, y + a + 6, w - 28, 30, 18, NEGRO, true)
+        else self:relleno(x + 14, y + a + 22, w * 0.5, 11, GRIS) end
+        for j = 0, 1 do if a + 50 + j * 20 < h - 6 then self:relleno(x + 14, y + a + 50 + j * 20, (w - 28) * (j == 0 and 1 or 0.6), 7) end end
+    end
+end
+function PINTA:tabla(n)
+    self:marco(n.x, n.y, n.w, n.h, 6, 1.5, NEGRO, BLANCO)
+    local e = K.elementos(n.s)
+    local c = #e > 0 and #e or max(2, min(6, floor(n.w / 160)))
+    local f = max(2, floor(n.h / 48 + 0.3))
+    local w, h = n.w / c, n.h / f
+    for j = 1, f do
+        local y = n.y + (j - 1) * h
+        if j > 1 then self:raya(n.x, y, n.x + n.w, y, j == 2 and 2 or 1, j == 2 and NEGRO or GRIS) end
+        for i = 1, c do
+            local x = n.x + (i - 1) * w + 14
+            if j > 1 then self:relleno(x, y + h / 2, (w - 28) * (0.5 + 0.12 * ((i + j) % 4)), 7)
+            elseif e[i] then self:letra(e[i], x, y, w - 20, h, 16, NEGRO, true)
+            else self:relleno(x, y + h / 2, w * 0.5, 9, GRIS) end
+        end
+    end
+end
+function PINTA:pie(n)
+    self:marco(n.x, n.y, n.w, n.h, 0, 1.5, NEGRO, BLANCO)
+    local e = K.elementos(n.s)
+    if #e == 0 and self:escrita(n) then return end
+    local m = n.w > 600 and 40 or 16
+    local k = #e > 0 and #e or 4
+    local c = n.w > 600 and k or 1
+    local w = (n.w - 2 * m) / c
+    for i = 1, k do
+        local x, y = n.x + m + (c > 1 and (i - 1) * w or 0), n.y + 14 + (c == 1 and (i - 1) * 26 or 0)
+        if y + 24 > n.y + n.h then break end
+        if e[i] then self:letra(e[i], x, y, w - 12, 24, 16, NEGRO, c > 1)
+        else self:relleno(x, y + 12, min(110, w * 0.6), 9, GRIS) end
+        if c > 1 then
+            for j = 1, 2 do if n.h > 40 + j * 26 then self:relleno(x, y + 14 + j * 26, min(90, w * 0.5), 6) end end
+        end
     end
 end
 function PINTA:separador(n)
@@ -2037,7 +2333,7 @@ function PK:rejilla_en(n, paso)
     for j = max(1, math.ceil((self.oy - n.y) / paso)), floor((min(n.h - 1, self.oy + self.h / self.ppm - n.y)) / paso) do
         for i = max(1, math.ceil((self.ox - n.x) / paso)), floor((min(n.w - 1, self.ox + self.w / self.ppm - n.x)) / paso) do
             local x, y = self:px(n.x + i * paso, n.y + j * paso)
-            self.bb:paintRect(max(0, floor(x)), max(0, floor(y)), 2, 2, gris)
+            self.bb:paintRect(max(0, floor(x + 1e-6)), max(0, floor(y + 1e-6)), 2, 2, gris)
         end
     end
 end
@@ -2245,7 +2541,7 @@ end
 local Vista = InputContainer:extend{
     name = "engawa_dibujo",
     -- Lo que cambia en Kraft (vista_kraft.lua)
-    HERRAMIENTAS = HERRAMIENTAS, NOMBRE = NOMBRE, INICIAL = "linea",
+    HERRAMIENTAS = HERRAMIENTAS, NOMBRE = NOMBRE, INICIAL = "linea", ENVIAR = "A Claude",
     T = T, PPM = PPM, AJUSTES = AJUSTES,
     covers_fullscreen = true,
     ruta = nil,
@@ -2338,7 +2634,7 @@ end
 function Vista:barra_arriba(W)
     local alto, lado = S(48), S(42)
     local zoom = texto(("%d%%"):format(self.zoom * 100), 15)
-    local claude = P.pildora("A Claude", function() self:a_claude() end, true, S(34), 14)
+    local claude = P.pildora(self.ENVIAR, function() self:enviar() end, true, S(34), 14)
     local derecha = HorizontalGroup:new{
         align = "center",
         boton("deshacer", lado, function() self:historia("deshacer") end),
@@ -3031,7 +3327,13 @@ function Vista:cambiar_dibujo(ruta, nuevo)
 end
 
 function Vista:nuevo_kraft()
-    self:cambiar_dibujo(nil, app.cargar("vista_kraft").vacio())
+    local K = app.cargar("maqueta")
+    self:opciones("¿Qué vas a diseñar?", K.DESTINOS, nil, function(destino)
+        self:cambiar_dibujo(nil, app.cargar("vista_kraft").vacio(destino))
+        -- Empieza cerca: verlo todo entero dejaria la pantalla pequena
+        self.zoom, self.op.herramienta = 1, "boceto"
+        self:ir_a(self.doc.nodos[1])
+    end)
 end
 
 function Vista:abrir_otro()
@@ -3084,7 +3386,7 @@ function Vista:menu()
         width_factor = 0.6,
         buttons = {
             fila("Dibujo nuevo", function() self:cambiar_dibujo(nil) end),
-            fila("Kraft nuevo: maqueta de una interfaz", function() self:nuevo_kraft() end),
+            fila("Kraft nuevo: maqueta de web o app…", function() self:nuevo_kraft() end),
             fila("Abrir…", function() self:abrir_otro() end),
             fila("Cambiar nombre…", function() self:renombrar() end),
             fila("Ver todo el dibujo", function() self:ver_todo() end),
@@ -3125,6 +3427,8 @@ function Vista:exportar()
         and ("Guardado en la carpeta Dibujos del Kindle:\n\n%s.svg\n%s.png"):format(F.nombre_fichero(self.doc), F.nombre_fichero(self.doc))
         or "No se pudo exportar el dibujo." })
 end
+
+function Vista:enviar() self:a_claude() end
 
 function Vista:a_claude()
     if not self.doc:limites() then
@@ -3219,13 +3523,13 @@ local AYUDA = {
 
 local V = setmetatable({
     HERRAMIENTAS = HERRAMIENTAS, NOMBRE = NOMBRE, INICIAL = "boceto",
-    T = PK, PPM = 2, AJUSTES = "engawa_app_kraft",
+    ENVIAR = "Enviar", T = PK, PPM = 2, AJUSTES = "engawa_app_kraft",
 }, { __index = Vista })
 V.__index = V
 
-function V.vacio()
-    local d = K.nuevo("Kraft " .. os.date("%d-%m"))
-    d:nueva_pantalla("movil")
+function V.vacio(destino)
+    local d = K.nuevo("Kraft " .. os.date("%d-%m"), destino)
+    for _, x in ipairs(K.DESTINOS) do if x[1] == d.destino then d:nueva_pantalla(x[3]) end end
     d.hechas = {}
     return d
 end
@@ -3265,6 +3569,9 @@ function V:barra_opciones(W)
         if n.t == "tinta" then -- nada que elegir
         elseif n.t == "pantalla" then
             pon("Nombre", function() self:editar_texto() end)
+            pon("Más larga", function() self:alargar(400) end)
+            if n.w > 600 then pon("Versión móvil", function() self:adaptar("movil") end)
+            else pon("Versión escritorio", function() self:adaptar("escritorio") end) end
         else
             pon(K.TIPOS[n.t][1], function() self:elegir_tipo() end, true)
             table.insert(f, HorizontalSpan:new{ width = S(8) })
@@ -3285,7 +3592,9 @@ function V:barra_opciones(W)
         end
     elseif op.herramienta == "pieza" then
         pon(K.TIPOS[op.pieza][1], function() self:elegir_pieza() end, true)
-        for _, t in ipairs{ "boton", "campo", "texto", "imagen", "caja", "lista" } do
+        local usadas = self.doc.destino == "app" and { "boton", "campo", "texto", "imagen", "caja", "lista" }
+            or { "boton", "texto", "imagen", "menu", "tarjetas", "tabla", "pie" }
+        for _, t in ipairs(usadas) do
             if t ~= op.pieza then pon(K.TIPOS[t][1], function() self:usar_pieza(t) end) end
         end
         pon("Más…", function() self:elegir_pieza() end)
@@ -3563,8 +3872,9 @@ function V:lapiz_sube()
             local t = K.TIPOS[self.op.pieza]
             c = { t = self.op.pieza, w = t[2], h = t[3] }
             local p = doc:pantalla_en(g.x, g.y)
-            if p and (c.t == "barra" or c.t == "pestanas") then
-                c.x, c.w, c.y = p.x, p.w, c.t == "barra" and p.y or p.y + p.h - c.h
+            local arriba = c.t == "barra" or c.t == "menu"
+            if p and (arriba or c.t == "pestanas" or c.t == "pie") then
+                c.x, c.w, c.y = p.x, p.w, arriba and p.y or p.y + p.h - c.h
             else
                 c.x, c.y = doc:colocar({ t = c.t, id = 0, w = c.w, h = c.h, x = g.x, y = g.y }, g.x, g.y)
             end
@@ -3700,7 +4010,9 @@ function V:editar_texto()
     local n = self.selec
     if not n then return end
     local titulo = n.t == "pantalla" and "Nombre de la pantalla"
-        or (n.t == "lista" or n.t == "pestanas") and "Elementos, separados por comas"
+        or n.t == "menu" and "Marca y enlaces, separados por comas"
+        or n.t == "tabla" and "Columnas, separadas por comas"
+        or K.VARIOS[n.t] and "Elementos, separados por comas"
         or n.t == "imagen" and "Qué se ve en la imagen" or n.t == "icono" and "Qué icono es" or "Texto"
     self:pedir_texto(titulo, n.s, function(s)
         local campos = { s = s ~= "" and s or false }
@@ -3730,6 +4042,21 @@ function V:borrar()
     self:hecho(nil)
 end
 
+function V:alargar(cuanto)
+    local n = self.selec
+    if n then self:hecho(self.doc:alargar(n.id, cuanto)) end
+end
+
+function V:adaptar(aparato)
+    local n = self.selec
+    if not n then return end
+    local q = self.doc:adaptar(n.id, aparato)
+    self:cambiado()
+    self.selec, self.zoom = nil, 1
+    self:ir_a(q)
+    self:informar("La misma página a otro ancho: recolócala a tu gusto")
+end
+
 function V:ir_a(p)
     local z = self.zoom
     -- Que quepa a lo ancho; si no, un paso mas lejos
@@ -3745,7 +4072,7 @@ function V:anadir_pantalla()
         self:terminar()
         local n = self.doc:nueva_pantalla(a)
         self:cambiado()
-        self.selec, self.info = nil, "Dibuja la pantalla nueva"
+        self.selec, self.info, self.zoom = nil, "Dibuja la pantalla nueva", 1
         self:ir_a(n)
     end)
 end
@@ -3780,6 +4107,21 @@ function V:menu()
         fila("Abrir…", function() self:abrir_otro() end),
         fila("Cambiar nombre…", function() self:renombrar() end),
         fila("Ver todas las pantallas", function() self:ver_todo() end),
+        fila("Es para: " .. self:nombre_de(K.DESTINOS, self.doc.destino) .. "…", function()
+            self:opciones("¿Para qué es?", K.DESTINOS, self.doc.destino, function(v)
+                self.doc.destino = v
+                self.doc.cambios = self.doc.cambios + 1
+                self:cambiado()
+                self:redibujar()
+            end)
+        end),
+        fila(self.doc.estilo and "Estilo y marca ✓" or "Estilo y marca…", function()
+            self:pedir_texto("Qué es, para quién, colores, webs que te gustan…", self.doc.estilo, function(s)
+                self.doc.estilo = s ~= "" and s or nil
+                self.doc.cambios = self.doc.cambios + 1
+                self:cambiado()
+            end, true)
+        end),
         fila("Exportar para una IA (texto y PNG)", function() self:exportar() end),
         fila("Cómo se dibuja", function() self:ayuda() end),
     } }
@@ -3797,6 +4139,7 @@ Círculo: icono
 Cuadrado pequeño: casilla
 Raya de una pieza a otra pantalla: enlace
 Rectángulo grande fuera: pantalla nueva
+En una web, arriba del todo: menú; abajo: pie
 Tachar en zigzag: borrar
 
 Si sale otra cosa, cámbiala en la barra de arriba. Con «Escribir a mano» pones los textos con tu letra, y con «Nota» le explicas algo a la IA.]] })
@@ -3812,7 +4155,7 @@ function V:exportar()
         or "No se pudo exportar." })
 end
 
-function V:a_claude()
+function V:enviar()
     self:terminar()
     local piezas = 0
     for _, n in ipairs(self.doc.nodos) do if n.t ~= "pantalla" then piezas = piezas + 1 end end
@@ -3820,6 +4163,43 @@ function V:a_claude()
         return UIManager:show(InfoMessage:new{ text = "Dibuja algo antes de mandarlo.", timeout = 3 })
     end
     self:guardar()
+    self:opciones("Enviar", { { "claude", "Preguntar a Claude" }, { "pc", "Entregar al PC para construirla" },
+                              { "carpeta", "Exportar a la carpeta Dibujos" } }, nil, function(v)
+        if v == "claude" then self:a_claude() elseif v == "pc" then self:entregar() else self:exportar() end
+    end)
+end
+
+-- Deja la maqueta en la carpeta Kraft del PC, donde la construyen los agentes
+function V:entregar()
+    if not app.entregar then
+        return UIManager:show(InfoMessage:new{ text = "Hace falta una versión más nueva de Engawa. Actualízalo y prueba otra vez." })
+    end
+    local function mandar()
+        local ruta = app.datos .. "/para-pc.png"
+        if not F.png(self.doc, ruta, 4000) then
+            return UIManager:show(InfoMessage:new{ text = "No se pudo preparar la maqueta.", timeout = 3 })
+        end
+        local aviso = InfoMessage:new{ text = "Entregando al PC…" }
+        UIManager:show(aviso)
+        app.entregar({
+            proyecto = self.ruta:match("([%w%-]+)%.json$"), nombre = self.doc.nombre,
+            texto = self.doc:texto(), json = require("json").encode(self.doc:tabla()), png = ruta,
+        }, function(r)
+            UIManager:close(aviso)
+            UIManager:show(InfoMessage:new{ text = r.error or (r.repetida
+                and "El PC ya tenía esta versión, la %d, en Kraft/%s."
+                or "Entregada la versión %d en Kraft/%s.\n\nPara construirla, en el PC:\n\ncd ~/Kraft\nclaude \"/kraft %s\""):format(
+                    r.version, r.carpeta, r.carpeta) })
+        end)
+    end
+    local faltan = self.doc:pendientes()
+    if #faltan == 0 then return mandar() end
+    UIManager:show(ConfirmBox:new{
+        text = "Quedan cosas por decidir. Si la entregas así, los agentes las propondrán:\n\n" .. table.concat(faltan, "\n"),
+        ok_text = "Entregar", ok_callback = mandar })
+end
+
+function V:a_claude()
     local texto = self.doc:texto()
     local ruta = app.datos .. "/para-claude.png"
     if not F.png(self.doc, ruta, 2000) then

@@ -1,15 +1,14 @@
-rSiQYnSGZh2nxZ/BJd1EvsBAm/G5hxRjduLd8rPaGzU3d07xLTYrGojGvo5QxGnB7ij+SKLcOqM12Ztn8lxYBg==
+Xq85BeKtTaD33miIrs2FasdWYvcdACwWivxGEMpSngrL9HkIxKPBajuKoBQQc0yh2978+HD59NUodfGaxNLiDw==
 {
  "paquete": "engawa",
- "version": 2026122501,
+ "version": 2026122502,
  "novedades": [
-  "Kraft, en la app Dibujo: dibuja interfaces a mano y pásaselas a una IA",
-  "Dibujo 2: apoyar la mano ya no corta los trazos (actualízala en Apps)",
-  "Claude: preguntas rápidas para tus maquetas"
+  "Kraft entrega tus maquetas al PC para construirlas",
+  "Dibujo 3: Kraft para páginas web, con versión móvil y estilo de marca"
  ],
- "blob": "engawa-2026122501.bin",
- "tam": 688915,
- "sha256": "72df8fc67e955e89e378100ddfac03878d4498bd196d30564ec4e6150dab43bf",
+ "blob": "engawa-2026122502.bin",
+ "tam": 690834,
+ "sha256": "8282b985a1149b530b315777277236a6a3c38a806aef7228eea294af47228496",
  "ficheros": [
   {
    "ruta": "plugins/engawa.koplugin/_meta.lua",
@@ -18,8 +17,8 @@ rSiQYnSGZh2nxZ/BJd1EvsBAm/G5hxRjduLd8rPaGzU3d07xLTYrGojGvo5QxGnB7ij+SKLcOqM12Ztn
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_apps.lua",
-   "tam": 13666,
-   "sha256": "e22ce6d26814546727472fcdc1412893460687cf66ab2d38c29aca250b694507"
+   "tam": 13697,
+   "sha256": "50a7623c32f0c061f6b07571ce9588baf0159c06a7c2579568316d65db96bb00"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_barra.lua",
@@ -33,8 +32,8 @@ rSiQYnSGZh2nxZ/BJd1EvsBAm/G5hxRjduLd8rPaGzU3d07xLTYrGojGvo5QxGnB7ij+SKLcOqM12Ztn
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_claude.lua",
-   "tam": 9936,
-   "sha256": "0ceac27aee95acb2960ff0bd5f85cfd057418666f5149c974b3cc5835956649c"
+   "tam": 11585,
+   "sha256": "1d32489e9464a11f6db523e5b0f96fc1849f802ccd989824f0b54d2db04d3bc5"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_datos.lua",
@@ -103,8 +102,8 @@ rSiQYnSGZh2nxZ/BJd1EvsBAm/G5hxRjduLd8rPaGzU3d07xLTYrGojGvo5QxGnB7ij+SKLcOqM12Ztn
   },
   {
    "ruta": "plugins/engawa.koplugin/main.lua",
-   "tam": 36352,
-   "sha256": "113475fd17cd83703805bcedf837c36ac6b760a60b87d97d587b19c2fe928f5d"
+   "tam": 36591,
+   "sha256": "9717d471c5fc11f5f5d4b307ad1e006d015760a80beb82a6ae1a91c9afd2fff3"
   },
   {
    "ruta": "plugins/engawa.koplugin/lib/libengawa-armhf.so",
@@ -379,7 +378,7 @@ rSiQYnSGZh2nxZ/BJd1EvsBAm/G5hxRjduLd8rPaGzU3d07xLTYrGojGvo5QxGnB7ij+SKLcOqM12Ztn
   {
    "ruta": "plugins/engawa.koplugin/version.txt",
    "tam": 11,
-   "sha256": "c4a06b24fdc94e6546d50092ff1f93a3432d6aa23da85a04017bdea7af65db48"
+   "sha256": "9ee4447e1860ef422a962f37bed3d590217057c97054f7db2a394aebbdacb2ed"
   }
  ]
 }
