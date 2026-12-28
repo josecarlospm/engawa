@@ -455,10 +455,11 @@ function Dr.pendientes(ya_enviados)
     return r
 end
 
--- Este cuaderno, tal como esta, ya esta en Drive
-function Dr.enviado(id, rev)
+-- Como esta un cuaderno: "nunca" enviado, "pendiente" de mandar lo ultimo o "al dia"
+function Dr.situacion(id, rev)
     local e = Dr.estado()
-    return e.refresco ~= nil and e.enviados[id] ~= nil and e.enviados[id].rev == rev
+    local x = e.refresco and e.enviados[id]
+    return not x and "nunca" or x.rev == rev and "al dia" or "pendiente"
 end
 
 ------------------------------------------------------------------
@@ -759,7 +760,7 @@ return Dr
   "id": "cuaderno",
   "nombre": "Cuaderno",
   "resumen": "Escribe a mano con bolígrafo, lápiz o pluma, con plantillas, y envíalo a Google Drive en PDF.",
-  "version": 4,
+  "version": 5,
   "al_conectar": true,
   "engawa_min": 2026122801
 }
@@ -799,9 +800,11 @@ return Dr
 <!-- Material Symbols Rounded "redo" (Google, Apache License 2.0) -->
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M686-584H391q-70 0-120.5 46.5T220-422q0 69 50.5 115.5T391-260h280q13 0 21.5 8.5T701-230q0 13-8.5 21.5T671-200H392q-95 0-163.5-64T160-422q0-94 68.5-158T392-644h294l-93-93q-9-9-9-21t9-21q9-9 21-9t21 9l144 144q5 5 7 10t2 11q0 6-2 11t-7 10L635-449q-9 9-21 9t-21-9q-9-9-9-21t9-21l93-93Z"/></g></svg>
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#000000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18.5a4.3 4.3 0 0 1-.6-8.55 6 6 0 0 1 11.5 1.3A3.7 3.7 0 0 1 17.5 18.5Z"/><path d="M9.3 13.6 11.3 15.6 14.9 11.9"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#000000" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.6 19.5a4.9 4.9 0 0 1-.7-9.75 6.6 6.6 0 0 1 12.7 1.4A4.2 4.2 0 0 1 18.2 19.5Z"/><path d="M4 4 20.5 21.5"/></g></svg>
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#000000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12a7.5 7.5 0 0 1 13.2-4.9L19.5 9"/><path d="M19.5 4.5V9H15"/><path d="M19.5 12a7.5 7.5 0 0 1-13.2 4.9L4.5 15"/><path d="M4.5 19.5V15H9"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#000000" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.6 19.5a4.9 4.9 0 0 1-.7-9.75 6.6 6.6 0 0 1 12.7 1.4A4.2 4.2 0 0 1 18.2 19.5Z"/><path d="M9 14.2 11.3 16.5 15.4 12.2"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#000000" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.6 19.5a4.9 4.9 0 0 1-.7-9.75 6.6 6.6 0 0 1 12.7 1.4A4.2 4.2 0 0 1 18.2 19.5Z"/><g stroke-width="1.4"><path d="M9 13.4a3.2 3.2 0 0 1 5.7-1.2"/><path d="M15 10.4V12.5H12.9"/><path d="M15.2 14.6a3.2 3.2 0 0 1-5.7 1.2"/><path d="M9.2 17.6V15.5H11.3"/></g></g></svg>
 --[[
 El lapiz: recibe sus muestras antes que los gestos de KOReader y las pasa
 a la vista en coordenadas de pantalla. Tambien dice cuando un toque del
@@ -2382,7 +2385,7 @@ local Vista = Lienzo:extend{
     drive = Dr,
 }
 
-local ESPERA_ENVIO = 20  -- s sin escribir nada nuevo hasta sincronizar solo
+local ESPERA_ENVIO = 8  -- s sin escribir nada nuevo hasta sincronizar solo
 
 local function decir(t, tiempo) UIManager:show(InfoMessage:new{ text = t, timeout = tiempo }) end
 
@@ -2428,11 +2431,16 @@ local function muestra(d, c, elegida, alto, al_tocar)
                 Punto:new{ d = d, c = c, lado = lado - (elegida and 2 * P.BORDE or 0) } } } }
 end
 
--- Compartir si hay algo sin enviar, flechas mientras se envia y una nube
--- con marca si este cuaderno ya esta en Drive como se ve aqui
+-- Compartir solo antes del primer envio. Despues, una nube: con flechas si
+-- hay algo por mandar o mandandose, con marca si esta al dia y tachada si no
+-- se puede (sin wifi, o el ultimo intento fallo)
 function Vista:estado_envio()
+    local s = Dr.situacion(self.ruta:match("[^/]*$"), self.doc.rev)
     if Dr.enviando() then return "sincronizando" end
-    return Dr.enviado(self.ruta:match("[^/]*$"), self.doc.rev) and "sincronizado" or "compartir"
+    if s == "nunca" then return "compartir" end
+    if s == "al dia" then return "sincronizado" end
+    if self.fallo_envio or not require("ui/network/manager"):isConnected() then return "sin_sincronizar" end
+    return "sincronizando"
 end
 
 function Vista:barra_arriba(W)
@@ -2924,6 +2932,7 @@ function Vista:sincronizar()
     if self.gesto or Dr.ocupado() then return self:programar_envio(ESPERA_ENVIO) end
     if self.doc.cambios ~= self.guardado then return end  -- al guardarse se vuelve a programar
     Dr.sincronizar(function(err, _, caducado)
+        self.fallo_envio = err ~= nil
         if caducado then return decir("Google ha cerrado el acceso a Drive. Toca compartir para volver a conectar.") end
         self:programar_envio(err and 300 or ESPERA_ENVIO)
     end)
@@ -2936,7 +2945,12 @@ function Vista:init()
     self:programar_envio(5)
 end
 
-function Vista:onNetworkConnected() self:programar_envio(5) end
+function Vista:onNetworkConnected()
+    self.fallo_envio = false
+    self:poner_icono()
+    self:programar_envio(5)
+end
+function Vista:onNetworkDisconnected() self:poner_icono() end
 
 function Vista:onCloseWidget()
     if self.cerrada then return end
@@ -2960,6 +2974,7 @@ function Vista:enviar(todo)
     con_red(function()
         if self.cerrada or Dr.ocupado() then return end
         Dr.enviar(lista, function() end, function(err, n)
+            self.fallo_envio = err ~= nil
             local hechos = n == 1 and "1 cuaderno enviado" or n .. " cuadernos enviados"
             if err then
                 decir((n > 0 and hechos .. ", pero no todos.\n\n" or "No se ha enviado.\n\n") .. err)
