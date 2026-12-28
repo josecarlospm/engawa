@@ -6,6 +6,8 @@ return {
     abrir = function(opciones)
         return app.cargar("vista"):new{ ruta = opciones.ruta }
     end,
+    -- Con la app cerrada, al conectarse el wifi (`al_conectar` en la ficha)
+    al_conectar = function() app.cargar("drive").sincronizar() end,
 }
 --[[
 Los cuadernos en el disco: cada uno es una carpeta, <datos>/<fecha>/, con
@@ -442,11 +444,13 @@ function Dr.claves()
     return e.id and e.secreto and true or false
 end
 
-function Dr.pendientes()
+-- Los que tienen algo sin enviar. `ya_enviados`: solo los que ya se mandaron
+-- alguna vez, que son los que se sincronizan solos.
+function Dr.pendientes(ya_enviados)
     local e, r = Dr.estado(), {}
     for _, c in ipairs(F.lista()) do
         local x = e.enviados[c.id]
-        if not x or x.rev ~= c.rev then r[#r + 1] = c end
+        if x and x.rev ~= c.rev or not x and not ya_enviados then r[#r + 1] = c end
     end
     return r
 end
@@ -548,11 +552,21 @@ end
 -- El otro proceso. `trabajo(contar)` llama a contar(tabla) cada vez que hay
 -- algo nuevo; aqui se recibe en `al_contar`, y al acabar, en `al_terminar`.
 ------------------------------------------------------------------
-local activo
-function Dr.ocupado() return activo ~= nil end
+-- Lo que esta en marcha no es de una pantalla: sigue aunque se cierre la app, y
+-- al volver a abrirla (que carga este modulo otra vez) hay que saberlo
+local comun = package.loaded["engawa_cuaderno_en_marcha"] or {}
+package.loaded["engawa_cuaderno_en_marcha"] = comun
+function Dr.ocupado() return comun.activo ~= nil end
+function Dr.enviando() return comun.activo ~= nil and comun.activo.envio == true end
+-- fn() cada vez que empieza o acaba un envio; nil para dejar de saberlo
+function Dr.al_cambiar(fn) comun.aviso = fn end
+local function poner_activo(x)
+    comun.activo = x
+    if comun.aviso then comun.aviso() end
+end
 
-local function aparte(trabajo, limite, al_contar, al_terminar)
-    if activo then return al_terminar{ error = "Ya hay un envío en marcha." } end
+local function aparte(trabajo, limite, al_contar, al_terminar, envio)
+    if comun.activo then return al_terminar{ error = "Ya hay un envío en marcha." } end
     os.remove(VA)
     local pid = ffiutil.runInSubProcess(function()
         local va = {}
@@ -568,10 +582,10 @@ local function aparte(trabajo, limite, al_contar, al_terminar)
         contar{ fin = true }
     end)
     if not pid then return al_terminar{ error = "No se pudo empezar." } end
-    local yo, antes, inicio = {}, nil, os.time()
-    activo = yo
+    local yo, antes, inicio = { envio = envio }, nil, os.time()
+    poner_activo(yo)
     local function mirar()
-        if activo ~= yo then return end
+        if comun.activo ~= yo then return end
         local hecho = ffiutil.isSubProcessDone(pid)
         local t = F.leer(VA)
         local va = t and F.json(VA)
@@ -581,16 +595,17 @@ local function aparte(trabajo, limite, al_contar, al_terminar)
         end
         if not hecho and os.time() - inicio <= limite then return UIManager:scheduleIn(0.5, mirar) end
         if not hecho then ffiutil.terminateSubProcess(pid) end
-        activo = nil
         os.remove(VA)
         va = va or {}
         if not va.fin and not va.error then va.error = "Se ha cortado antes de terminar." end
+        comun.activo = nil
         al_terminar(va)
+        if comun.aviso then comun.aviso() end
     end
     UIManager:scheduleIn(0.5, mirar)
     return function()  -- cancelar
-        if activo ~= yo then return end
-        activo = nil
+        if comun.activo ~= yo then return end
+        poner_activo(nil)
         ffiutil.terminateSubProcess(pid)
         local function recoger()  -- para que no quede zombi
             if ffiutil.isSubProcessDone(pid) then os.remove(VA) else UIManager:scheduleIn(1, recoger) end
@@ -721,8 +736,22 @@ function Dr.enviar(lista, al_contar, al_terminar)
         if va.caducado then s.refresco = nil end
         for _, h in ipairs(va.hechos or {}) do s.enviados[h.id] = { fichero = h.fichero, rev = h.rev, fecha = h.fecha } end
         guardar(s)
-        al_terminar(va.error, #(va.hechos or {}))
+        al_terminar(va.error, #(va.hechos or {}), va.caducado)
+    end, true)
+end
+
+-- Sin preguntar y sin encender el wifi: manda los cambios de lo que ya se envio
+-- alguna vez. Si algo falla no molesta; se vuelve a intentar mas tarde.
+-- al_terminar(motivo o nil, cuantos, caducado). false si no hay nada que hacer.
+function Dr.sincronizar(al_terminar)
+    if comun.activo or not Dr.conectado() or not require("ui/network/manager"):isConnected() then return false end
+    local lista = Dr.pendientes(true)
+    if #lista == 0 then return false end
+    Dr.enviar(lista, function() end, function(err, n, caducado)
+        if err then logger.warn("[cuaderno] no se pudo sincronizar:", err) end
+        if al_terminar then al_terminar(err, n, caducado) end
     end)
+    return true
 end
 
 return Dr
@@ -730,8 +759,9 @@ return Dr
   "id": "cuaderno",
   "nombre": "Cuaderno",
   "resumen": "Escribe a mano con bolígrafo, lápiz o pluma, con plantillas, y envíalo a Google Drive en PDF.",
-  "version": 3,
-  "engawa_min": 2026122502
+  "version": 4,
+  "al_conectar": true,
+  "engawa_min": 2026122801
 }
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#000000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M19 11.5V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8"/><path d="M3.5 7.5h3M3.5 12h3M3.5 16.5h3"/><path d="M10 14.5 11 11 18.5 3.5 21 6 13.5 13.5Z"/><path d="M10 17.5h5.5"/></g></svg>
@@ -980,7 +1010,6 @@ local F = app.cargar("archivo")
 local L = app.cargar("lapiz")
 
 local Blitbuffer = require("ffi/blitbuffer")
-local ButtonDialog = require("ui/widget/buttondialog")
 local CenterContainer = require("ui/widget/container/centercontainer")
 local ConfirmBox = require("ui/widget/confirmbox")
 local Device = require("device")
@@ -1121,6 +1150,7 @@ function Lienzo:barra_arriba(W)
     local alto, lado = S(48), S(42)
     local zoom = letra(("%d%%"):format(self.zoom * 100), 15)
     local enviar = P.pildora(self.ENVIAR, function() self:enviar() end, true, S(34), 14)
+    self.b_menu = boton("menu", lado, function() self:menu() end)
     local derecha = HorizontalGroup:new{
         align = "center",
         boton("deshacer", lado, function() self:historia("deshacer") end),
@@ -1129,7 +1159,7 @@ function Lienzo:barra_arriba(W)
         CenterContainer:new{ dimen = Geom:new{ w = S(46), h = alto }, zoom },
         boton("mas", lado, function() self:acercar(1) end),
         boton("capas", lado, function() self:capas() end),
-        boton("menu", lado, function() self:menu() end),
+        self.b_menu,
         enviar,
         HorizontalSpan:new{ width = S(10) },
     }
@@ -1557,18 +1587,18 @@ function Lienzo:nombre_de(lista, v)
     return "?"
 end
 
--- Dialogo con una opcion por fila; `ya` marca la actual
+-- Elegir una de una lista; `ya` es la actual
 function Lienzo:opciones(titulo, lista, ya, al_elegir)
-    local d
-    local filas = {}
+    local g = {}
     for _, x in ipairs(lista) do
-        filas[#filas + 1] = { { text = (x[1] == ya and "✓ " or "") .. x[2], callback = function()
-            UIManager:close(d)
-            al_elegir(x[1])
-        end } }
+        g[#g + 1] = { x[2], function() al_elegir(x[1]) end, ya ~= nil and x[1] == ya or nil }
     end
-    d = ButtonDialog:new{ title = titulo, title_align = "center", width_factor = 0.5, buttons = filas }
-    UIManager:show(d)
+    P.menu{ titulo = titulo, grupos = { g } }
+end
+
+-- El menu de la app, junto a su boton
+function Lienzo:mostrar_menu(grupos)
+    P.menu{ grupos = grupos, ancla = self.b_menu and self.b_menu.dimen }
 end
 
 function Lienzo:pedir_texto(titulo, valor, al_aceptar, vacio)
@@ -2243,7 +2273,7 @@ end
 
 function Selector:construir()
     self:soltar()
-    local W, H, margen = self.dimen.w, self.dimen.h, S(24)
+    local W, H, margen = self.dimen.w, self.dimen.h, P.MARGEN
     local ancho = W - 2 * margen
     local cols = W > H and 6 or 4
     local filas = math.ceil(#PT.LISTA / cols)
@@ -2251,9 +2281,9 @@ function Selector:construir()
     local alto = math.floor((H - S(82)) / filas) - pie
     local ppm = math.min((casilla - S(16)) / D.ANCHO, (alto - S(8)) / D.ALTO)
     local w, h = math.floor(D.ANCHO * ppm), math.floor(D.ALTO * ppm)
-    local g = VerticalGroup:new{ align = "left", VerticalSpan:new{ width = S(10) },
-        P.cabecera(self.titulo, ancho, function() self:onCerrar() end, HorizontalSpan:new{ width = 0 }),
-        VerticalSpan:new{ width = S(18) } }
+    local g = VerticalGroup:new{ align = "left",
+        P.cabecera(self.titulo, ancho, function() self:onCerrar() end),
+        VerticalSpan:new{ width = S(14) } }
     for f = 0, filas - 1 do
         local fila = HorizontalGroup:new{ align = "top" }
         for c = 1, cols do
@@ -2268,7 +2298,7 @@ function Selector:construir()
                 VerticalGroup:new{
                     align = "center",
                     CenterContainer:new{ dimen = Geom:new{ w = casilla, h = h }, P.Toque:new{
-                        ancho = w, alto = h, radio = S(6), contorno = true, al_tocar = function() self:elegir(x[1]) end,
+                        ancho = w, alto = h, radio = P.RADIO_PORTADA, contorno = true, color_contorno = not esta and P.GRIS_CONTORNO or nil, al_tocar = function() self:elegir(x[1]) end,
                         grosor_contorno = esta and S(3) or P.BORDE_PORTADA, Mini:new{ t = t } } },
                     VerticalSpan:new{ width = S(6) },
                     TextWidget:new{ text = x[2], face = P.cara(esta and P.LETRA_NEGRITA or P.LETRA, 15), padding = 0, max_width = casilla - S(6) },
@@ -2352,6 +2382,8 @@ local Vista = Lienzo:extend{
     drive = Dr,
 }
 
+local ESPERA_ENVIO = 20  -- s sin escribir nada nuevo hasta sincronizar solo
+
 local function decir(t, tiempo) UIManager:show(InfoMessage:new{ text = t, timeout = tiempo }) end
 
 -- Un nombre que no tenga otro cuaderno: en PDF se pisarian
@@ -2399,7 +2431,7 @@ end
 -- Compartir si hay algo sin enviar, flechas mientras se envia y una nube
 -- con marca si este cuaderno ya esta en Drive como se ve aqui
 function Vista:estado_envio()
-    if self.enviando then return "sincronizando" end
+    if Dr.enviando() then return "sincronizando" end
     return Dr.enviado(self.ruta:match("[^/]*$"), self.doc.rev) and "sincronizado" or "compartir"
 end
 
@@ -2407,12 +2439,13 @@ function Vista:barra_arriba(W)
     self.icono_envio = self:estado_envio()
     local alto, lado = S(48), S(44)
     local boton, letra = Lienzo.boton, Lienzo.letra
+    self.b_menu = boton("menu", lado, function() self:menu() end)
     local derecha = HorizontalGroup:new{
         align = "center",
         boton("deshacer", lado, function() self:historia("deshacer") end),
         boton("rehacer", lado, function() self:historia("rehacer") end),
         boton("hoja", lado, function() self:elegir_plantilla() end),
-        boton("menu", lado, function() self:menu() end),
+        self.b_menu,
         boton(self.icono_envio, lado, function() self:enviar() end),
         HorizontalSpan:new{ width = S(4) },
     }
@@ -2756,30 +2789,30 @@ function Vista:exportar()
 end
 
 function Vista:menu()
-    local d
-    local function fila(t, fn)
-        return { { text = t, align = "left", callback = function()
-            UIManager:close(d)
-            fn()
-        end } }
-    end
-    d = ButtonDialog:new{ width_factor = 0.6, buttons = {
-        fila("Cuaderno nuevo…", function() self:cuaderno_nuevo() end),
-        fila("Abrir otro cuaderno…", function() self:abrir_otro() end),
-        fila("Cambiar nombre…", function() self:renombrar() end),
-        fila("Añadir una página detrás", function() self:pagina_nueva() end),
-        fila("Vaciar la página", function()
-            self.doc:vaciar()
-            self:cambiado()
-            self:repintar()
-        end),
-        fila("Borrar la página…", function() self:borrar_pagina() end),
-        fila("Ver la página entera", function() self:ver_todo() end),
-        fila((self.op.rapido and "✓ " or "") .. "Respuesta rápida, sin grises al escribir", function() self:alternar("rapido") end),
-        fila("Guardar en PDF en el Kindle", function() self:exportar() end),
-        fila("Google Drive…", function() self:menu_drive() end),
-    } }
-    UIManager:show(d)
+    self:mostrar_menu{
+        {
+            { "Cuaderno nuevo…", function() self:cuaderno_nuevo() end },
+            { "Abrir otro…", function() self:abrir_otro() end },
+            { "Cambiar nombre…", function() self:renombrar() end },
+        },
+        {
+            { "Añadir página", function() self:pagina_nueva() end },
+            { "Ver la página entera", function() self:ver_todo() end },
+            { "Respuesta rápida, sin grises", function() self:alternar("rapido") end, self.op.rapido },
+        },
+        {
+            { "Guardar en PDF", function() self:exportar() end },
+            { "Google Drive…", function() self:menu_drive() end },
+        },
+        {
+            { "Vaciar la página", function()
+                self.doc:vaciar()
+                self:cambiado()
+                self:repintar()
+            end },
+            { "Borrar la página…", function() self:borrar_pagina() end },
+        },
+    }
 end
 
 ------------------------------------------------------------------
@@ -2807,16 +2840,19 @@ local function con_red(fn)
 end
 
 function Vista:menu_drive()
-    local d
-    local function fila(t, fn) return { { text = t, align = "left", callback = function() UIManager:close(d) fn() end } } end
-    local filas = {}
-    if Dr.conectado() then
-        local n = #Dr.pendientes()
-        filas[1] = fila(n > 0 and ("Enviar lo nuevo (%d)"):format(n) or "Todo está enviado", function() self:enviar() end)
-        filas[2] = fila("Volver a enviarlo todo", function() self:enviar(true) end)
-        filas[3] = fila("Desconectar la cuenta…", function()
+    local titulo = "Google Drive · " .. Dr.CARPETA
+    if not Dr.conectado() then
+        return P.menu{ titulo = titulo, grupos = { { { "Conectar…", function() self:enviar() end } } } }
+    end
+    local n = #Dr.pendientes()
+    P.menu{ titulo = titulo, grupos = {
+        {
+            { n > 0 and ("Enviar lo nuevo (%d)"):format(n) or "Todo está enviado", function() self:enviar() end },
+            { "Volver a enviarlo todo", function() self:enviar(true) end },
+        },
+        { { "Desconectar la cuenta…", function()
             UIManager:show(ConfirmBox:new{
-                text = "¿Desconectar Google Drive? Lo que ya está allí se queda; si vuelves a conectar, se enviará a una carpeta nueva.",
+                text = "¿Desconectar Google Drive?\n\nLo que ya está allí se queda. Si vuelves a conectar, se enviará a una carpeta nueva.",
                 ok_text = "Desconectar", cancel_text = "Cancelar",
                 ok_callback = function() con_red(function()
                     Dr.desconectar(function(err)
@@ -2824,12 +2860,8 @@ function Vista:menu_drive()
                               or "Desconectado.")
                     end)
                 end) end })
-        end)
-    else
-        filas[1] = fila("Conectar con Google Drive…", function() self:enviar() end)
-    end
-    d = ButtonDialog:new{ title = "Google Drive · carpeta «" .. Dr.CARPETA .. "»", title_align = "center", width_factor = 0.7, buttons = filas }
-    UIManager:show(d)
+        end } },
+    } }
 end
 
 function Vista:conectar()
@@ -2868,14 +2900,50 @@ end
 function Vista:guardar()
     local bien = Lienzo.guardar(self)
     UIManager:nextTick(function()
-        if not self.cerrada and not self.gesto and self:estado_envio() ~= self.icono_envio then self:redibujar() end
+        self:poner_icono()
+        self:programar_envio(ESPERA_ENVIO)
     end)
     return bien
 end
 
-function Vista:poner_envio(si)
-    self.enviando = si
-    if not self.cerrada then self:redibujar() end
+function Vista:poner_icono()
+    if self.cerrada or self.gesto or self:estado_envio() == self.icono_envio then return end
+    self:redibujar()
+end
+
+-- Un cuaderno que ya se ha enviado una vez se mantiene al dia solo: al rato de
+-- dejar de escribir, al cerrar la app, al abrirla y al conectarse el wifi
+function Vista:programar_envio(espera)
+    UIManager:unschedule(self._sincronizar)
+    if self.cerrada or #Dr.pendientes(true) == 0 then return end
+    UIManager:scheduleIn(espera, self._sincronizar)
+end
+
+function Vista:sincronizar()
+    if self.cerrada then return end
+    if self.gesto or Dr.ocupado() then return self:programar_envio(ESPERA_ENVIO) end
+    if self.doc.cambios ~= self.guardado then return end  -- al guardarse se vuelve a programar
+    Dr.sincronizar(function(err, _, caducado)
+        if caducado then return decir("Google ha cerrado el acceso a Drive. Toca compartir para volver a conectar.") end
+        self:programar_envio(err and 300 or ESPERA_ENVIO)
+    end)
+end
+
+function Vista:init()
+    self._sincronizar = function() self:sincronizar() end
+    Lienzo.init(self)
+    Dr.al_cambiar(function() UIManager:nextTick(function() self:poner_icono() end) end)
+    self:programar_envio(5)
+end
+
+function Vista:onNetworkConnected() self:programar_envio(5) end
+
+function Vista:onCloseWidget()
+    if self.cerrada then return end
+    Lienzo.onCloseWidget(self)
+    UIManager:unschedule(self._sincronizar)
+    Dr.al_cambiar(nil)
+    Dr.sincronizar()
 end
 
 -- Manda todos los cuadernos con algo nuevo (o todos, con `todo`). Se puede
@@ -2891,9 +2959,7 @@ function Vista:enviar(todo)
     end
     con_red(function()
         if self.cerrada or Dr.ocupado() then return end
-        self:poner_envio(true)
         Dr.enviar(lista, function() end, function(err, n)
-            self:poner_envio(false)
             local hechos = n == 1 and "1 cuaderno enviado" or n .. " cuadernos enviados"
             if err then
                 decir((n > 0 and hechos .. ", pero no todos.\n\n" or "No se ha enviado.\n\n") .. err)

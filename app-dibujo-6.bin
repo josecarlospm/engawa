@@ -541,8 +541,8 @@ return D
   "id": "dibujo",
   "nombre": "Dibujo",
   "resumen": "Planos y bocetos a escala con el lápiz.",
-  "version": 5,
-  "engawa_min": 2026122303
+  "version": 6,
+  "engawa_min": 2026122801
 }
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Material Symbols Rounded "design_services" (Google, Apache License 2.0) -->
@@ -827,7 +827,6 @@ local F = app.cargar("archivo")
 local L = app.cargar("lapiz")
 
 local Blitbuffer = require("ffi/blitbuffer")
-local ButtonDialog = require("ui/widget/buttondialog")
 local CenterContainer = require("ui/widget/container/centercontainer")
 local ConfirmBox = require("ui/widget/confirmbox")
 local Device = require("device")
@@ -968,6 +967,7 @@ function Lienzo:barra_arriba(W)
     local alto, lado = S(48), S(42)
     local zoom = letra(("%d%%"):format(self.zoom * 100), 15)
     local enviar = P.pildora(self.ENVIAR, function() self:enviar() end, true, S(34), 14)
+    self.b_menu = boton("menu", lado, function() self:menu() end)
     local derecha = HorizontalGroup:new{
         align = "center",
         boton("deshacer", lado, function() self:historia("deshacer") end),
@@ -976,7 +976,7 @@ function Lienzo:barra_arriba(W)
         CenterContainer:new{ dimen = Geom:new{ w = S(46), h = alto }, zoom },
         boton("mas", lado, function() self:acercar(1) end),
         boton("capas", lado, function() self:capas() end),
-        boton("menu", lado, function() self:menu() end),
+        self.b_menu,
         enviar,
         HorizontalSpan:new{ width = S(10) },
     }
@@ -1404,18 +1404,18 @@ function Lienzo:nombre_de(lista, v)
     return "?"
 end
 
--- Dialogo con una opcion por fila; `ya` marca la actual
+-- Elegir una de una lista; `ya` es la actual
 function Lienzo:opciones(titulo, lista, ya, al_elegir)
-    local d
-    local filas = {}
+    local g = {}
     for _, x in ipairs(lista) do
-        filas[#filas + 1] = { { text = (x[1] == ya and "✓ " or "") .. x[2], callback = function()
-            UIManager:close(d)
-            al_elegir(x[1])
-        end } }
+        g[#g + 1] = { x[2], function() al_elegir(x[1]) end, ya ~= nil and x[1] == ya or nil }
     end
-    d = ButtonDialog:new{ title = titulo, title_align = "center", width_factor = 0.5, buttons = filas }
-    UIManager:show(d)
+    P.menu{ titulo = titulo, grupos = { g } }
+end
+
+-- El menu de la app, junto a su boton
+function Lienzo:mostrar_menu(grupos)
+    P.menu{ grupos = grupos, ancla = self.b_menu and self.b_menu.dimen }
 end
 
 function Lienzo:pedir_texto(titulo, valor, al_aceptar, vacio)
@@ -1816,10 +1816,10 @@ end
 -- Barras
 ------------------------------------------------------------------
 function Vista:barra_opciones(W)
-    local alto = S(42)
+    local alto = S(44)
     local f = HorizontalGroup:new{ align = "center", HorizontalSpan:new{ width = S(10) } }
     local function pon(t, fn, lleno)
-        table.insert(f, P.pildora(t, fn, lleno, S(30), 14))
+        table.insert(f, P.pildora(t, fn, lleno, S(33), 14))
         table.insert(f, HorizontalSpan:new{ width = S(7) })
     end
     if self.selec then
@@ -2180,49 +2180,45 @@ function Vista:capas()
 end
 
 function Vista:menu()
-    local d
-    local function fila(t, fn)
-        return { { text = t, align = "left", callback = function()
-            UIManager:close(d)
-            fn()
-        end } }
-    end
-    local filas = {
-        fila("Dibujo nuevo", function() self:cambiar_documento(nil) end),
-        fila("Abrir…", function() self:abrir_otro() end),
-        fila("Cambiar nombre…", function() self:renombrar() end),
-        fila("Ver todo el dibujo", function() self:ver_todo() end),
-        fila(("Escala del plano: 1:%d…"):format(self.doc.escala), function()
-            local l = {}
-            for _, e in ipairs(ESCALAS) do l[#l + 1] = { e, "1:" .. e } end
-            self:opciones("Escala: 1 mm del papel son…", l, self.doc.escala, function(e)
-                self.doc.escala = e
-                self.doc.cambios = self.doc.cambios + 1
-                self:cambiado()
-                self:repintar()
-                self:redibujar()
-            end)
-        end),
-        fila(("Paso de la rejilla: %s mm…"):format(coma(self.op.paso)), function()
-            local l = {}
-            for _, r in ipairs(REJILLAS) do l[#l + 1] = { r, coma(r) .. " mm en el papel" } end
-            self:opciones("Rejilla", l, self.op.paso, function(r)
-                self.op.paso = r
-                self:recordar()
-                self:repintar()
-                self:redibujar()
-            end)
-        end),
-        fila("Exportar en SVG y PNG", function() self:exportar() end),
+    local grupos = {
+        {
+            { "Dibujo nuevo", function() self:cambiar_documento(nil) end },
+            { "Abrir otro…", function() self:abrir_otro() end },
+            { "Cambiar nombre…", function() self:renombrar() end },
+        },
+        {
+            { "Ver todo el dibujo", function() self:ver_todo() end },
+            { ("Escala del plano: 1:%d…"):format(self.doc.escala), function()
+                local l = {}
+                for _, e in ipairs(ESCALAS) do l[#l + 1] = { e, "1:" .. e } end
+                self:opciones("1 mm del papel son…", l, self.doc.escala, function(e)
+                    self.doc.escala = e
+                    self.doc.cambios = self.doc.cambios + 1
+                    self:cambiado()
+                    self:repintar()
+                    self:redibujar()
+                end)
+            end },
+            { ("Paso de la rejilla: %s mm…"):format(coma(self.op.paso)), function()
+                local l = {}
+                for _, r in ipairs(REJILLAS) do l[#l + 1] = { r, coma(r) .. " mm en el papel" } end
+                self:opciones("Rejilla", l, self.op.paso, function(r)
+                    self.op.paso = r
+                    self:recordar()
+                    self:repintar()
+                    self:redibujar()
+                end)
+            end },
+        },
+        { { "Exportar en SVG y PNG", function() self:exportar() end } },
     }
     local _, maquetas = F.lista()
     if maquetas > 0 then
-        filas[#filas + 1] = fila("¿Y mis maquetas de Kraft?", function()
-            UIManager:show(InfoMessage:new{ text = "Kraft es ahora una app aparte. Instálala en Apps (pulsa Buscar) y, al abrirla, recogerá las maquetas que hiciste aquí." })
-        end)
+        grupos[#grupos + 1] = { { "¿Y mis maquetas de Kraft?", function()
+            UIManager:show(InfoMessage:new{ text = "Kraft es ahora una app aparte. Instálala en Apps y, al abrirla, recogerá las maquetas que hiciste aquí." })
+        end } }
     end
-    d = ButtonDialog:new{ width_factor = 0.6, buttons = filas }
-    UIManager:show(d)
+    self:mostrar_menu(grupos)
 end
 
 function Vista:exportar()

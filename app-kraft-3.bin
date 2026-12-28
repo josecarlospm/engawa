@@ -147,8 +147,8 @@ return F
   "id": "kraft",
   "nombre": "Kraft",
   "resumen": "Maquetas de webs y apps con el lápiz, listas para que una IA las entienda y las construya.",
-  "version": 2,
-  "engawa_min": 2026122502
+  "version": 3,
+  "engawa_min": 2026122801
 }
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48"><g fill="none" stroke="#000000" stroke-width="3.500" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="7" width="36" height="34" rx="5"/><path d="M6 17h36M18 17v24"/><rect x="25" y="24" width="10" height="9" rx="2"/></g></svg>
@@ -412,7 +412,6 @@ local F = app.cargar("archivo")
 local L = app.cargar("lapiz")
 
 local Blitbuffer = require("ffi/blitbuffer")
-local ButtonDialog = require("ui/widget/buttondialog")
 local CenterContainer = require("ui/widget/container/centercontainer")
 local ConfirmBox = require("ui/widget/confirmbox")
 local Device = require("device")
@@ -553,6 +552,7 @@ function Lienzo:barra_arriba(W)
     local alto, lado = S(48), S(42)
     local zoom = letra(("%d%%"):format(self.zoom * 100), 15)
     local enviar = P.pildora(self.ENVIAR, function() self:enviar() end, true, S(34), 14)
+    self.b_menu = boton("menu", lado, function() self:menu() end)
     local derecha = HorizontalGroup:new{
         align = "center",
         boton("deshacer", lado, function() self:historia("deshacer") end),
@@ -561,7 +561,7 @@ function Lienzo:barra_arriba(W)
         CenterContainer:new{ dimen = Geom:new{ w = S(46), h = alto }, zoom },
         boton("mas", lado, function() self:acercar(1) end),
         boton("capas", lado, function() self:capas() end),
-        boton("menu", lado, function() self:menu() end),
+        self.b_menu,
         enviar,
         HorizontalSpan:new{ width = S(10) },
     }
@@ -989,18 +989,18 @@ function Lienzo:nombre_de(lista, v)
     return "?"
 end
 
--- Dialogo con una opcion por fila; `ya` marca la actual
+-- Elegir una de una lista; `ya` es la actual
 function Lienzo:opciones(titulo, lista, ya, al_elegir)
-    local d
-    local filas = {}
+    local g = {}
     for _, x in ipairs(lista) do
-        filas[#filas + 1] = { { text = (x[1] == ya and "✓ " or "") .. x[2], callback = function()
-            UIManager:close(d)
-            al_elegir(x[1])
-        end } }
+        g[#g + 1] = { x[2], function() al_elegir(x[1]) end, ya ~= nil and x[1] == ya or nil }
     end
-    d = ButtonDialog:new{ title = titulo, title_align = "center", width_factor = 0.5, buttons = filas }
-    UIManager:show(d)
+    P.menu{ titulo = titulo, grupos = { g } }
+end
+
+-- El menu de la app, junto a su boton
+function Lienzo:mostrar_menu(grupos)
+    P.menu{ grupos = grupos, ancla = self.b_menu and self.b_menu.dimen }
 end
 
 function Lienzo:pedir_texto(titulo, valor, al_aceptar, vacio)
@@ -3171,7 +3171,7 @@ function V:barra_pieza(W)
     local ancho = S(10)
     -- `sitio`: hueco donde se inserta; por defecto, al final
     local function pon(t, fn, lleno, sitio)
-        local p = P.pildora(t, fn, lleno, S(30), 14)
+        local p = P.pildora(t, fn, lleno, S(33), 14)
         local w = p:getSize().w + S(7)
         if sitio and ancho + w > W then return p:free() end
         ancho = ancho + w
@@ -3884,43 +3884,43 @@ end
 
 function V:menu()
     self:terminar()
-    local d
-    local function fila(t, fn)
-        return { { text = t, align = "left", callback = function()
-            UIManager:close(d)
-            fn()
-        end } }
-    end
-    d = ButtonDialog:new{ width_factor = 0.6, buttons = {
-        fila("Kraft nuevo", function() self:nuevo_kraft() end),
-        fila("Abrir…", function() self:abrir_otro() end),
-        fila("Cambiar nombre…", function() self:renombrar() end),
-        fila("Ver todas las pantallas", function() self:ver_todo() end),
-        fila(self.op.rapido and "Respuesta rápida ✓" or "Respuesta rápida", function()
-            self.op.rapido = not self.op.rapido
-            self:recordar()
-            self:redibujar(true)
-        end),
-        fila(self.op.rejilla and "Rejilla ✓" or "Rejilla", function() self:alternar("rejilla") end),
-        fila("Es para: " .. self:nombre_de(K.DESTINOS, self.doc.destino) .. "…", function()
-            self:opciones("¿Para qué es?", K.DESTINOS, self.doc.destino, function(v)
-                self.doc.destino = v
-                self.doc.cambios = self.doc.cambios + 1
-                self:cambiado()
-                self:redibujar()
-            end)
-        end),
-        fila(self.doc.estilo and "Estilo y marca ✓" or "Estilo y marca…", function()
-            self:pedir_texto("Qué es, para quién, colores, webs que te gustan…", self.doc.estilo, function(s)
-                self.doc.estilo = s ~= "" and s or nil
-                self.doc.cambios = self.doc.cambios + 1
-                self:cambiado()
-            end, true)
-        end),
-        fila("Exportar para una IA (texto y PNG)", function() self:exportar() end),
-        fila("Cómo se dibuja", function() self:ayuda() end),
-    } }
-    UIManager:show(d)
+    self:mostrar_menu{
+        {
+            { "Kraft nuevo", function() self:nuevo_kraft() end },
+            { "Abrir otro…", function() self:abrir_otro() end },
+            { "Cambiar nombre…", function() self:renombrar() end },
+        },
+        {
+            { "Ver todas las pantallas", function() self:ver_todo() end },
+            { "Rejilla", function() self:alternar("rejilla") end, self.op.rejilla == true },
+            { "Respuesta rápida", function()
+                self.op.rapido = not self.op.rapido
+                self:recordar()
+                self:redibujar(true)
+            end, self.op.rapido == true },
+        },
+        {
+            { "Es para: " .. self:nombre_de(K.DESTINOS, self.doc.destino) .. "…", function()
+                self:opciones("¿Para qué es?", K.DESTINOS, self.doc.destino, function(v)
+                    self.doc.destino = v
+                    self.doc.cambios = self.doc.cambios + 1
+                    self:cambiado()
+                    self:redibujar()
+                end)
+            end },
+            { "Estilo y marca…", function()
+                self:pedir_texto("Qué es, para quién, colores, webs que te gustan…", self.doc.estilo, function(s)
+                    self.doc.estilo = s ~= "" and s or nil
+                    self.doc.cambios = self.doc.cambios + 1
+                    self:cambiado()
+                end, true)
+            end, self.doc.estilo ~= nil },
+        },
+        {
+            { "Exportar para una IA", function() self:exportar() end },
+            { "Cómo se dibuja", function() self:ayuda() end },
+        },
+    }
 end
 
 function V:ayuda()
