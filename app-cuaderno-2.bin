@@ -495,13 +495,21 @@ end
 
 -- Devuelve codigo, tabla del JSON (o {}) y cabeceras. Sin red, un error con el motivo.
 local function pedir(metodo, url, cuerpo, cab)
-    local ltn12, trozos = require("ltn12"), {}
+    local ltn12, trozos = require("ltn12"), nil
     cab = cab or {}
     cab["Content-Length"] = cuerpo and #cuerpo or metodo ~= "GET" and 0 or nil
-    local ok, codigo, cabeceras = require("socket.http").request{
-        url = url, method = metodo, headers = cab, redirect = false, create = conexion,
-        source = cuerpo and ltn12.source.string(cuerpo) or nil, sink = ltn12.sink.table(trozos),
-    }
+    local ok, codigo, cabeceras
+    for intento = 1, 4 do
+        trozos = {}
+        ok, codigo, cabeceras = require("socket.http").request{
+            url = url, method = metodo, headers = cab, redirect = false, create = conexion,
+            source = cuerpo and ltn12.source.string(cuerpo) or nil, sink = ltn12.sink.table(trozos),
+        }
+        -- Recien puesto el wifi, los nombres tardan un poco. No se ha enviado nada: se puede repetir.
+        local nombre = not ok and (tostring(codigo):find("name resolution", 1, true) or tostring(codigo):find("not known", 1, true))
+        if not nombre or intento == 4 then break end
+        ffiutil.sleep(2)
+    end
     if not ok then
         logger.warn("[cuaderno] red:", codigo)
         if tostring(codigo):match("^tls") then
@@ -716,7 +724,7 @@ return Dr
   "id": "cuaderno",
   "nombre": "Cuaderno",
   "resumen": "Escribe a mano con bolígrafo, lápiz o pluma, con plantillas, y envíalo a Google Drive en PDF.",
-  "version": 1,
+  "version": 2,
   "engawa_min": 2026122502
 }
 <?xml version="1.0" encoding="UTF-8"?>
@@ -1417,6 +1425,28 @@ end
 -- Dedos: deslizar mueve el lienzo y pellizcar cambia el zoom. Si puede ser
 -- la palma no se hace caso a ningun gesto, tampoco a los de los botones.
 ------------------------------------------------------------------
+-- El panel rapido de Engawa (hora, wifi, luz...): la app tapa la pantalla de
+-- la que cuelga su gesto, asi que se abre desde aqui
+local function abrir_panel()
+    if not G_reader_settings:nilOrTrue("engawa_panel") then return false end
+    for _, m in ipairs{ "apps/filemanager/filemanager", "apps/reader/readerui" } do
+        local ui = package.loaded[m] and package.loaded[m].instance
+        if ui and ui.engawa and ui.engawa.mostrarPanel then
+            ui.engawa:mostrarPanel()
+            return true
+        end
+    end
+    return false
+end
+
+-- Hacia abajo desde las barras: deslizando rapido, o arrastrando despacio
+function Lienzo:pide_panel(ges)
+    local de = ges.start_pos or ges.pos
+    if self.gesto or self.desliz or not de or de.y >= self.ly then return false end
+    return ges.ges == "swipe" and ges.direction == "south"
+        or ges.ges == "pan" and ges.relative ~= nil and ges.relative.y > S(40) and ges.relative.y > 2 * math.abs(ges.relative.x)
+end
+
 function Lienzo:handleEvent(ev)
     if ev.handler == "onGesture" then
         local ges = ev.args and ev.args[1]
@@ -1424,6 +1454,7 @@ function Lienzo:handleEvent(ev)
             if self.desliz and not self.gesto then self:movido() end  -- era la palma: se queda donde estaba
             return true
         end
+        if ges and self:pide_panel(ges) and abrir_panel() then return true end
     end
     return InputContainer.handleEvent(self, ev)
 end
@@ -2744,7 +2775,17 @@ koreader/engawa/datos/cuaderno
 
 Los pasos están en docs/cuaderno-drive.md, en el proyecto.]]
 
-local function con_red(fn) require("ui/network/manager"):runWhenOnline(fn) end
+-- No se usa runWhenOnline: con el wifi puesto, si KOReader no logra resolver
+-- su nombre de prueba, descarta la accion sin decir nada. Con wifi se intenta
+-- siempre, y si no hay internet lo dice drive.lua.
+local function con_red(fn)
+    local N = require("ui/network/manager")
+    if N:isConnected() then return fn() end
+    if G_reader_settings:readSetting("wifi_enable_action") == "ignore" then
+        return decir("El wifi está apagado. Enciéndelo y vuelve a pulsar.")
+    end
+    N:beforeWifiAction(fn)
+end
 
 function Vista:menu_drive()
     local d
