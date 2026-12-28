@@ -451,6 +451,12 @@ function Dr.pendientes()
     return r
 end
 
+-- Este cuaderno, tal como esta, ya esta en Drive
+function Dr.enviado(id, rev)
+    local e = Dr.estado()
+    return e.refresco ~= nil and e.enviados[id] ~= nil and e.enviados[id].rev == rev
+end
+
 ------------------------------------------------------------------
 -- Red (dentro del otro proceso)
 ------------------------------------------------------------------
@@ -724,7 +730,7 @@ return Dr
   "id": "cuaderno",
   "nombre": "Cuaderno",
   "resumen": "Escribe a mano con bolígrafo, lápiz o pluma, con plantillas, y envíalo a Google Drive en PDF.",
-  "version": 2,
+  "version": 3,
   "engawa_min": 2026122502
 }
 <?xml version="1.0" encoding="UTF-8"?>
@@ -733,6 +739,8 @@ return Dr
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#000000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 20.5 5 16 16.5 4.5 19.5 7.5 8 19Z"/><path d="M13.5 7.5 16.5 10.5"/><path d="M18.2 5.8 20.5 3.5"/></g></svg>
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 20.5 5 16 16.5 4.5 19.5 7.5 8 19Z"/><path d="M13.5 7.5 16.5 10.5"/><path d="M18.2 5.8 20.5 3.5"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#000000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="17.5" cy="5.5" r="2.5"/><circle cx="6.5" cy="12" r="2.5"/><circle cx="17.5" cy="18.5" r="2.5"/><path d="M8.7 10.7 15.3 6.8M8.7 13.3 15.3 17.2"/></g></svg>
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Material Symbols Rounded "undo" (Google, Apache License 2.0) -->
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M289-200q-13 0-21.5-8.5T259-230q0-13 8.5-21.5T289-260h280q70 0 120.5-46.5T740-422q0-69-50.5-115.5T569-584H274l93 93q9 9 9 21t-9 21q-9 9-21 9t-21-9L181-593q-5-5-7-10t-2-11q0-6 2-11t7-10l144-144q9-9 21-9t21 9q9 9 9 21t-9 21l-93 93h294q95 0 163.5 64T800-422q0 94-68.5 158T568-200H289Z"/></g></svg>
@@ -760,6 +768,10 @@ return Dr
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Material Symbols Rounded "redo" (Google, Apache License 2.0) -->
 <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M686-584H391q-70 0-120.5 46.5T220-422q0 69 50.5 115.5T391-260h280q13 0 21.5 8.5T701-230q0 13-8.5 21.5T671-200H392q-95 0-163.5-64T160-422q0-94 68.5-158T392-644h294l-93-93q-9-9-9-21t9-21q9-9 21-9t21 9l144 144q5 5 7 10t2 11q0 6-2 11t-7 10L635-449q-9 9-21 9t-21-9q-9-9-9-21t9-21l93-93Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#000000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18.5a4.3 4.3 0 0 1-.6-8.55 6 6 0 0 1 11.5 1.3A3.7 3.7 0 0 1 17.5 18.5Z"/><path d="M9.3 13.6 11.3 15.6 14.9 11.9"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#000000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12a7.5 7.5 0 0 1 13.2-4.9L19.5 9"/><path d="M19.5 4.5V9H15"/><path d="M19.5 12a7.5 7.5 0 0 1-13.2 4.9L4.5 15"/><path d="M4.5 19.5V15H9"/></g></svg>
 --[[
 El lapiz: recibe sus muestras antes que los gestos de KOReader y las pasa
 a la vista en coordenadas de pantalla. Tambien dice cuando un toque del
@@ -2291,7 +2303,7 @@ return Selector
 --[[
 Pantalla de Cuaderno:
 
-    ┌ ‹ Clase de japonés           ↶ ↷  papel ⋮ (A Drive) ┐
+    ┌ ‹ Clase de japonés           ↶ ↷  papel ⋮ compartir ┐
     │ (✒)(✎)(🖋)(goma)   • • ● ● ●   ● ● ●     ‹ 3 de 12 › │
     ├─────────────────────────────────────────────────────┤
     │                       pagina                        │
@@ -2384,7 +2396,15 @@ local function muestra(d, c, elegida, alto, al_tocar)
                 Punto:new{ d = d, c = c, lado = lado - (elegida and 2 * P.BORDE or 0) } } } }
 end
 
+-- Compartir si hay algo sin enviar, flechas mientras se envia y una nube
+-- con marca si este cuaderno ya esta en Drive como se ve aqui
+function Vista:estado_envio()
+    if self.enviando then return "sincronizando" end
+    return Dr.enviado(self.ruta:match("[^/]*$"), self.doc.rev) and "sincronizado" or "compartir"
+end
+
 function Vista:barra_arriba(W)
+    self.icono_envio = self:estado_envio()
     local alto, lado = S(48), S(44)
     local boton, letra = Lienzo.boton, Lienzo.letra
     local derecha = HorizontalGroup:new{
@@ -2393,9 +2413,8 @@ function Vista:barra_arriba(W)
         boton("rehacer", lado, function() self:historia("rehacer") end),
         boton("hoja", lado, function() self:elegir_plantilla() end),
         boton("menu", lado, function() self:menu() end),
+        boton(self.icono_envio, lado, function() self:enviar() end),
         HorizontalSpan:new{ width = S(4) },
-        P.pildora(self.envio or "A Drive", function() self:enviar() end, true, S(34), 14),
-        HorizontalSpan:new{ width = S(10) },
     }
     local ancho = W - derecha:getSize().w - S(44)
     return HorizontalGroup:new{
@@ -2844,13 +2863,23 @@ function Vista:conectar()
     end)
 end
 
-function Vista:poner_envio(t)
-    self.envio = t
+-- Al guardarse algo nuevo, el icono se pone al dia; no con el lapiz apoyado,
+-- que ya se guardara otra vez
+function Vista:guardar()
+    local bien = Lienzo.guardar(self)
+    UIManager:nextTick(function()
+        if not self.cerrada and not self.gesto and self:estado_envio() ~= self.icono_envio then self:redibujar() end
+    end)
+    return bien
+end
+
+function Vista:poner_envio(si)
+    self.enviando = si
     if not self.cerrada then self:redibujar() end
 end
 
 -- Manda todos los cuadernos con algo nuevo (o todos, con `todo`). Se puede
--- seguir escribiendo mientras: el boton cuenta como va.
+-- seguir escribiendo mientras: el icono dice como va.
 function Vista:enviar(todo)
     if Dr.ocupado() then return decir("Ya se está enviando. Puedes seguir escribiendo.", 3) end
     if not self:guardar() then return end
@@ -2862,9 +2891,9 @@ function Vista:enviar(todo)
     end
     con_red(function()
         if self.cerrada or Dr.ocupado() then return end
-        self:poner_envio("Enviando…")
-        Dr.enviar(lista, function(i, n) self:poner_envio(("Enviando %d de %d"):format(i, n)) end, function(err, n)
-            self:poner_envio(nil)
+        self:poner_envio(true)
+        Dr.enviar(lista, function() end, function(err, n)
+            self:poner_envio(false)
             local hechos = n == 1 and "1 cuaderno enviado" or n .. " cuadernos enviados"
             if err then
                 decir((n > 0 and hechos .. ", pero no todos.\n\n" or "No se ha enviado.\n\n") .. err)
