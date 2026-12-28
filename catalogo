@@ -1,8 +1,156 @@
-KpV3+r4QPeKDGVQE+/b88uEZzH5uepGnVaOK8fs9KLGqX/Vhppi6370fy1VMdsng0JmG4TCJunyUv8yS7PcLDw==
+npZpxhZxKgpCi91AGHOHyLmGQAZki2+LNu2yL6pEucArGwn1K6A8rC8Ify4K0j5c+4NziLNuKJlX6xZmvFepAQ==
 {
  "paquete": "engawa-catalogo",
- "serie": 2026122503,
+ "serie": 2026122801,
  "apps": [
+  {
+   "id": "cuaderno",
+   "nombre": "Cuaderno",
+   "resumen": "Escribe a mano con bolígrafo, lápiz o pluma, con plantillas, y envíalo a Google Drive en PDF.",
+   "version": 1,
+   "engawa_min": 2026122502,
+   "icono": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\" viewBox=\"0 0 24 24\"><g fill=\"none\" stroke=\"#000000\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M19 11.5V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8\"/><path d=\"M3.5 7.5h3M3.5 12h3M3.5 16.5h3\"/><path d=\"M10 14.5 11 11 18.5 3.5 21 6 13.5 13.5Z\"/><path d=\"M10 17.5h5.5\"/></g></svg>\n",
+   "blob": "app-cuaderno-1.bin",
+   "tam": 117812,
+   "sha256": "afc0ca6dd05f71b8ec9ed181c32b02d4af5d207d6a1e2d33f8128a5ba60e3001",
+   "ficheros": [
+    {
+     "ruta": "app.lua",
+     "tam": 279,
+     "sha256": "7604657ea65a20ee037d1f3ff02d7ec7b6fd4db2556c150b79735d859808c43d"
+    },
+    {
+     "ruta": "archivo.lua",
+     "tam": 4392,
+     "sha256": "1edcd6f7d5f4a4db68af441b40bbdcbe8ef25451917ac99e2c5da0215e31497d"
+    },
+    {
+     "ruta": "documento.lua",
+     "tam": 8725,
+     "sha256": "d6de9daf8348cec2f88f14328a7abc6a7205ca7088ba6ee68061b67444a78881"
+    },
+    {
+     "ruta": "drive.lua",
+     "tam": 15227,
+     "sha256": "38082418904dbfc61aa363ebfd7bfed32484fbaac64cbbe53d3f018183598a23"
+    },
+    {
+     "ruta": "ficha.json",
+     "tam": 204,
+     "sha256": "86009256b18764c9488f25c155c392aecdd80a08004329e8ce1de14a22c113f2"
+    },
+    {
+     "ruta": "icono.svg",
+     "tam": 419,
+     "sha256": "4110463ba8ad772125f87f5d83304c3b8803215199ad25e6c51a7d3ead182ba8"
+    },
+    {
+     "ruta": "iconos/boli.svg",
+     "tam": 342,
+     "sha256": "683646a3617524e7a7cd533595ffae4ac896d55210ec042f32370bc915fc8530"
+    },
+    {
+     "ruta": "iconos/boli_b.svg",
+     "tam": 342,
+     "sha256": "c06c20b1278428d17acb7dce51481e64a359eed619de2c2b340b91cfd9407bb0"
+    },
+    {
+     "ruta": "iconos/deshacer.svg",
+     "tam": 545,
+     "sha256": "ff38cf83ac894d0d7d9a26cdcda9f923417a0185069383c9e9fbb8196c3c820d"
+    },
+    {
+     "ruta": "iconos/goma.svg",
+     "tam": 595,
+     "sha256": "8362d896f92b87bbbaa28410775aef446a247758a9472cc1c3fa1360fcfc4a38"
+    },
+    {
+     "ruta": "iconos/goma_b.svg",
+     "tam": 595,
+     "sha256": "74ef0c9d7fa1102229f5ad63ef3fdab47fba6b2bc803234c4446d6b8cc1a21a2"
+    },
+    {
+     "ruta": "iconos/hoja.svg",
+     "tam": 332,
+     "sha256": "8f04fccd3efca5adf5eb7a4f9065de4d63de21642efc252f5554930a66e48c35"
+    },
+    {
+     "ruta": "iconos/lapiz.svg",
+     "tam": 527,
+     "sha256": "f4324d78dce259310049dff761ee31f0131414e8849dbc6c5e8702eb657466c6"
+    },
+    {
+     "ruta": "iconos/lapiz_b.svg",
+     "tam": 527,
+     "sha256": "ab5d5a8f8aac89540dd76a686d932f711458c4c843f655014518396fe35cb19c"
+    },
+    {
+     "ruta": "iconos/menu.svg",
+     "tam": 601,
+     "sha256": "abc4b7c43d1000fee6f16bdd1cdbe06f86b2e2dd66d3536731ecefe463d20181"
+    },
+    {
+     "ruta": "iconos/pluma.svg",
+     "tam": 387,
+     "sha256": "9cf7979607c18253cdbf0362e6a48688ca3c5106afcbbc548663b6ae4686367c"
+    },
+    {
+     "ruta": "iconos/pluma_b.svg",
+     "tam": 387,
+     "sha256": "df8764049d674b66c0e1dfc8b79e5f8447e23f4f919fb18b01fc93d192cc0ae5"
+    },
+    {
+     "ruta": "iconos/rehacer.svg",
+     "tam": 545,
+     "sha256": "4ecb595074658cf694e860672cb61e1352d77ab805d77ba6c2e8980071c71279"
+    },
+    {
+     "ruta": "lapiz.lua",
+     "tam": 7877,
+     "sha256": "9478283b6277d02f0128f65ea0d6af76d7f0b198a22868a095ce9decb7439a88"
+    },
+    {
+     "ruta": "lienzo.lua",
+     "tam": 27194,
+     "sha256": "855e123861ec83f5936a2853d80123ee613d4f7331ea17b47e140705cf61aaa6"
+    },
+    {
+     "ruta": "pdf.lua",
+     "tam": 3799,
+     "sha256": "d97ec89a0d393b701023a1720a61feb291caee17b519ca93f5b6c110c695a88d"
+    },
+    {
+     "ruta": "pincel.lua",
+     "tam": 4004,
+     "sha256": "588c3a9a884e3a9c2fe736b025b39e3efbb1751a06cf8c904f0076ed50f30dbb"
+    },
+    {
+     "ruta": "pintor.lua",
+     "tam": 5965,
+     "sha256": "9510789db7a47bfb3e014747b543272f5b5b619ad1c83c453e91db5c0b2fc837"
+    },
+    {
+     "ruta": "plantillas.lua",
+     "tam": 4854,
+     "sha256": "07645b051325f5db216982f4dfdefd6d68df6bd37f84c59cc8352cdceb6be352"
+    },
+    {
+     "ruta": "plumas.lua",
+     "tam": 1385,
+     "sha256": "686d7ce1bdd22d23a243ff43758d55cb915f20b474ba4183472358444b3f5f49"
+    },
+    {
+     "ruta": "selector.lua",
+     "tam": 4288,
+     "sha256": "7065411473c0eaf9e0c8f0f415a4fa4e71388950e1f31f82e0169cffef676690"
+    },
+    {
+     "ruta": "vista.lua",
+     "tam": 23475,
+     "sha256": "72963ef1ec9d1f38db089fb9723f43eb170f24bf7ce9c1ae922fcb331c8c5557"
+    }
+   ]
+  },
   {
    "id": "dibujo",
    "nombre": "Dibujo",

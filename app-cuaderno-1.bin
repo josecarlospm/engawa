@@ -1,0 +1,2837 @@
+-- Cuaderno: escribir a mano, con plantillas y envio a Google Drive. Ver docs/apps.md.
+local app = ...
+
+return {
+    -- opciones.ruta: cuaderno que se abre; si no, el ultimo
+    abrir = function(opciones)
+        return app.cargar("vista"):new{ ruta = opciones.ruta }
+    end,
+}
+--[[
+Los cuadernos en el disco: cada uno es una carpeta, <datos>/<fecha>/, con
+`cuaderno.json` (el indice) y un `<id>.txt` por pagina. No usa el
+archivo.lua comun: ese guarda el documento entero cada vez.
+]]
+
+local app = ...
+local D = app.cargar("documento")
+local json = require("json")
+local lfs = require("libs/libkoreader-lfs")
+
+local F = {}
+
+function F.leer(ruta)
+    local f = io.open(ruta, "rb")
+    if not f then return nil end
+    local t = f:read("*a")
+    f:close()
+    return t
+end
+local leer = F.leer
+
+-- Entero o nada: un corte a medias no estropea lo que habia
+function F.escribir(ruta, texto)
+    local f = io.open(ruta .. ".tmp", "wb")
+    if not f then return false end
+    local ok = f:write(texto)
+    ok = f:close() and ok
+    return ok and os.rename(ruta .. ".tmp", ruta) and true or false
+end
+
+function F.json(ruta)
+    local ok, t = pcall(json.decode, leer(ruta) or "")
+    return ok and type(t) == "table" and t or nil
+end
+
+function F.nueva_ruta()
+    local ruta, n = app.datos .. "/" .. os.date("%Y%m%d-%H%M%S"), 0
+    while lfs.attributes(ruta .. (n > 0 and "-" .. n or "")) do n = n + 1 end
+    return ruta .. (n > 0 and "-" .. n or "")
+end
+
+local function pagina(ruta, id) return ruta .. "/" .. id .. ".txt" end
+
+-- Los trazos de una pagina, en texto; "" si aun no tiene. nil si esta y no se deja leer.
+function F.pagina(ruta, id)
+    local t = leer(pagina(ruta, id))
+    if t or lfs.attributes(pagina(ruta, id)) then return t end
+    return ""
+end
+
+function F.abrir_hoja(doc, ruta)
+    local t = F.pagina(ruta, doc:pagina().id)
+    if not t then return false end
+    doc:abrir_hoja(t)
+    return true
+end
+
+function F.abrir(ruta)
+    local doc = D.de_tabla(F.json(ruta .. "/cuaderno.json"))
+    return doc and F.abrir_hoja(doc, ruta) and doc or nil
+end
+
+-- Primero la pagina y luego el indice, que es el que la nombra
+function F.guardar(doc, ruta)
+    lfs.mkdir(ruta)
+    if doc.hoja and doc.hoja.sucia then
+        if not F.escribir(pagina(ruta, doc:pagina().id), D.texto_de(doc.hoja.trazos)) then return false end
+        doc.hoja.sucia = false
+    end
+    if not F.escribir(ruta .. "/cuaderno.json", json.encode(doc:tabla())) then return false end
+    for _, id in ipairs(doc.borradas) do os.remove(pagina(ruta, id)) end
+    doc.borradas = {}
+    F.escribir(app.datos .. "/ultimo.txt", (ruta:match("[^/]*$")))
+    return true
+end
+
+function F.ultimo()
+    local n = leer(app.datos .. "/ultimo.txt")
+    if n and n:match("^%d[%d%-]*$") and lfs.attributes(app.datos .. "/" .. n .. "/cuaderno.json") then
+        return app.datos .. "/" .. n
+    end
+end
+
+-- { id, nombre, ruta, fecha, paginas, rev }, el mas reciente primero
+function F.lista()
+    local r = {}
+    for n in lfs.dir(app.datos) do
+        local ruta = app.datos .. "/" .. n
+        local t = n:match("^%d[%d%-]*$") and F.json(ruta .. "/cuaderno.json")
+        local doc = t and D.de_tabla(t)
+        if doc then
+            r[#r + 1] = { id = n, nombre = doc.nombre, ruta = ruta, paginas = #doc.paginas, rev = doc.rev,
+                          fecha = lfs.attributes(ruta .. "/cuaderno.json", "modification") or 0 }
+        end
+    end
+    table.sort(r, function(a, b) return a.fecha > b.fecha end)
+    return r
+end
+
+function F.borrar(ruta)
+    assert(ruta:match("/%d[%d%-]*$"))
+    os.remove(ruta .. "/cuaderno.json")  -- lo primero: sin el, ya no es un cuaderno
+    for n in lfs.dir(ruta) do
+        if n:match("^%d+%.txt$") or n:match("%.tmp$") then os.remove(ruta .. "/" .. n) end
+    end
+    lfs.rmdir(ruta)
+end
+
+function F.nombre_fichero(nombre)
+    local n = nombre:gsub('[/\\:%*%?"<>|%c]', "_"):gsub("^[%.%s]+", ""):gsub("%s+$", "")
+    return n == "" and "Sin nombre" or n
+end
+
+-- El cuaderno guardado en `ruta`, en PDF
+function F.pdf(ruta)
+    local doc = assert(D.de_tabla(F.json(ruta .. "/cuaderno.json")), "cuaderno ilegible")
+    return app.cargar("pdf").hacer(doc, function(p)
+        return D.trazos_de(assert(F.pagina(ruta, p.id), "pagina ilegible"))
+    end, require("ffi/zlib").zlib_compress)
+end
+
+-- PDF en la carpeta Cuadernos de la memoria del Kindle, a la vista por USB
+function F.exportar(ruta, nombre)
+    local ko = require("ffi/util").realpath(require("datastorage"):getDataDir()) or "."
+    local dir = (ko:match("^(.*)/[^/]+$") or ko) .. "/Cuadernos"
+    lfs.mkdir(dir)
+    return F.escribir(dir .. "/" .. F.nombre_fichero(nombre) .. ".pdf", F.pdf(ruta))
+end
+
+return F
+--[[
+El cuaderno: una lista de paginas, con una sola abierta (`hoja`), y sus
+trazos en milimetros. No sabe nada de pantallas ni de ficheros, y se prueba
+sin KOReader (pruebas/cuaderno.lua).
+
+  paginas = { { id = "1", plantilla = "rayas" }, ... }
+  hoja    = { trazos = { ... }, hechas, deshechas, sucia }
+  trazo   = { t = "boli" | "lapiz" | "pluma", g = grosor en mm, c = gris,
+              p = { x, y, k, ... } }   k multiplica el grosor
+
+Cada pagina se guarda en su fichero, un trazo por linea, en centesimas y con
+diferencias: "boli 0.35 0 x y k dx dy dk ...". Asi, al escribir solo se
+guarda la pagina en la que se esta.
+]]
+
+local D = {}
+D.__index = D
+D.tipo = "cuaderno"
+D.ANCHO, D.ALTO = 157.5, 185.5  -- mm: la pantalla del Scribe, sin las barras
+D.MAX_DESHACER = 200
+
+local floor, min, max, abs = math.floor, math.min, math.max, math.abs
+local PLUMAS = { boli = true, lapiz = true, pluma = true }
+
+local function hoja_nueva(trazos) return { trazos = trazos or {}, hechas = {}, deshechas = {}, sucia = false } end
+
+function D.nuevo(nombre, plantilla)
+    plantilla = plantilla or "rayas"
+    return setmetatable({
+        nombre = nombre or "Cuaderno", plantilla = plantilla, actual = 1, siguiente = 2, rev = 1, cambios = 0,
+        paginas = { { id = "1", plantilla = plantilla } }, borradas = {}, hoja = hoja_nueva(),
+    }, D)
+end
+
+-- Algo que se nota en el PDF. Lo que no (pasar de pagina) solo suma cambios.
+function D:tocado()
+    self.cambios, self.rev = self.cambios + 1, self.rev + 1
+end
+
+------------------------------------------------------------------
+-- Guardar y abrir
+------------------------------------------------------------------
+function D:tabla()
+    return { tipo = D.tipo, formato = 1, nombre = self.nombre, plantilla = self.plantilla, actual = self.actual,
+             siguiente = self.siguiente, rev = self.rev, paginas = self.paginas }
+end
+
+local function entero(v) return type(v) == "number" and v == v and v >= 1 and v < 1e9 and v % 1 == 0 end
+
+-- El indice, sin ninguna hoja abierta, o nil
+function D.de_tabla(t)
+    if type(t) ~= "table" or t.tipo ~= D.tipo or type(t.paginas) ~= "table" then return nil end
+    local d = D.nuevo(type(t.nombre) == "string" and t.nombre or nil, type(t.plantilla) == "string" and t.plantilla or nil)
+    d.paginas, d.siguiente = {}, entero(t.siguiente) and t.siguiente or 1
+    local vistas = {}
+    for _, p in ipairs(t.paginas) do
+        if type(p) == "table" and type(p.id) == "string" and p.id:match("^%d+$") and #p.id < 9 and not vistas[p.id] then
+            vistas[p.id] = true
+            d.paginas[#d.paginas + 1] = { id = p.id, plantilla = type(p.plantilla) == "string" and p.plantilla or d.plantilla }
+            d.siguiente = max(d.siguiente, tonumber(p.id) + 1)
+        end
+    end
+    if #d.paginas == 0 then return nil end
+    d.rev = entero(t.rev) and t.rev or 1
+    d.actual = entero(t.actual) and min(t.actual, #d.paginas) or 1
+    d.hoja = nil
+    return d
+end
+
+local function cent(v) return floor(v * 100 + 0.5) end
+D.redondo = function(v) return cent(v) / 100 end
+
+local function linea(f)
+    if f.linea then return f.linea end  -- un trazo hecho ya no cambia
+    local r, a, b, c = { f.t, ("%g"):format(f.g), ("%d"):format(f.c) }, 0, 0, 0
+    for i = 1, #f.p, 3 do
+        local x, y, k = cent(f.p[i]), cent(f.p[i + 1]), cent(f.p[i + 2])
+        r[#r + 1], r[#r + 2], r[#r + 3] = x - a, y - b, k - c
+        a, b, c = x, y, k
+    end
+    f.linea = table.concat(r, " ")
+    return f.linea
+end
+
+function D.texto_de(trazos)
+    local r = {}
+    for i, f in ipairs(trazos) do r[i] = linea(f) end
+    return table.concat(r, "\n") .. "\n"
+end
+
+-- Trazos de una pagina guardada. La linea que no se entiende se salta.
+function D.trazos_de(texto)
+    local r = {}
+    for l in (texto or ""):gmatch("[^\n]+") do
+        local t, g, c, resto = l:match("^(%l+) ([%d%.]+) (%d+) (.+)$")
+        g, c = tonumber(g), tonumber(c)
+        if PLUMAS[t] and g and g > 0 and g < 20 and c and c <= 255 then
+            local p, a, n, bien = {}, { 0, 0, 0 }, 0, true
+            for v in resto:gmatch("%S+") do
+                v = tonumber(v)
+                if not v or v ~= v or abs(v) > 1e6 then bien = false break end
+                local e = n % 3 + 1
+                n, a[e] = n + 1, a[e] + v
+                p[n] = a[e] / 100
+            end
+            if bien and n >= 3 and n % 3 == 0 then r[#r + 1] = { t = t, g = g, c = c, p = p, linea = l } end
+        end
+    end
+    return r
+end
+
+function D:abrir_hoja(texto) self.hoja = hoja_nueva(D.trazos_de(texto)) end
+
+------------------------------------------------------------------
+-- Paginas
+------------------------------------------------------------------
+function D:pagina() return self.paginas[self.actual] end
+
+-- Pagina nueva detras de la actual, y se pasa a ella. Antes hay que guardar.
+function D:pagina_nueva(plantilla)
+    local p = { id = tostring(self.siguiente), plantilla = plantilla or self.plantilla }
+    self.siguiente = self.siguiente + 1
+    self.actual = self.actual + 1
+    table.insert(self.paginas, self.actual, p)
+    self.hoja = hoja_nueva()
+    self:tocado()
+end
+
+-- Deja sin abrir la hoja que queda en su sitio
+function D:quitar_pagina()
+    local p = table.remove(self.paginas, self.actual)
+    self.borradas[#self.borradas + 1] = p.id
+    if #self.paginas == 0 then
+        self.paginas[1] = { id = tostring(self.siguiente), plantilla = p.plantilla }
+        self.siguiente = self.siguiente + 1
+    end
+    self.actual = min(self.actual, #self.paginas)
+    self.hoja = nil
+    self:tocado()
+end
+
+function D:poner_plantilla(id)
+    if self:pagina().plantilla == id then return end
+    self:pagina().plantilla = id
+    self:tocado()
+end
+
+------------------------------------------------------------------
+-- Trazos, con vuelta atras. Cada paso es { a = "poner" | "quitar",
+-- { trazo, sitio }, ... }: una pasada de goma es un solo paso.
+------------------------------------------------------------------
+function D.caja(f)
+    if not f.x0 then
+        local a, b, c, d = math.huge, math.huge, -math.huge, -math.huge
+        for i = 1, #f.p, 3 do
+            a, b, c, d = min(a, f.p[i]), min(b, f.p[i + 1]), max(c, f.p[i]), max(d, f.p[i + 1])
+        end
+        local r = f.g * 0.75
+        f.x0, f.y0, f.x1, f.y1 = a - r, b - r, c + r, d + r
+    end
+    return f.x0, f.y0, f.x1, f.y1
+end
+
+local function indice(lista, x)
+    for i = #lista, 1, -1 do if lista[i] == x then return i end end
+end
+
+local function hacer(trazos, o, quitar)
+    if quitar then
+        for i = #o, 1, -1 do table.remove(trazos, indice(trazos, o[i][1])) end
+    else
+        for i = 1, #o do table.insert(trazos, min(o[i][2], #trazos + 1), o[i][1]) end
+    end
+end
+
+function D:apuntar(o)
+    local h = self.hoja
+    h.hechas[#h.hechas + 1] = o
+    if #h.hechas > D.MAX_DESHACER then table.remove(h.hechas, 1) end
+    h.deshechas, h.sucia = {}, true
+    self:tocado()
+end
+
+function D:poner(f)
+    local t = self.hoja.trazos
+    t[#t + 1] = f
+    self:apuntar{ a = "poner", { f, #t } }
+end
+
+-- Quita ya el trazo y lo suma al paso `o`, que se apunta al levantar la goma
+function D:quitar(f, o)
+    local i = indice(self.hoja.trazos, f)
+    if not i then return end
+    table.remove(self.hoja.trazos, i)
+    table.insert(o, 1, { f, i })  -- al reves: se vuelven a poner en el orden contrario
+end
+
+function D:vaciar()
+    local o = { a = "quitar" }
+    for i, f in ipairs(self.hoja.trazos) do o[i] = { f, i } end
+    if #o == 0 then return end
+    self.hoja.trazos = {}
+    self:apuntar(o)
+end
+
+local function mover(d, de, a, al_reves)
+    local o = table.remove(d.hoja[de])
+    if not o then return false end
+    hacer(d.hoja.trazos, o, (o.a == "quitar") ~= al_reves)
+    table.insert(d.hoja[a], o)
+    d.hoja.sucia = true
+    d:tocado()
+    return o
+end
+function D:deshacer() return mover(self, "hechas", "deshechas", true) end
+function D:rehacer() return mover(self, "deshechas", "hechas", false) end
+
+-- El trazo de encima a menos de `m` mm del punto
+function D:tocar(x, y, m)
+    for i = #self.hoja.trazos, 1, -1 do
+        local f = self.hoja.trazos[i]
+        local x0, y0, x1, y1 = D.caja(f)
+        if x >= x0 - m and x <= x1 + m and y >= y0 - m and y <= y1 + m then
+            local p, lim = f.p, (m + f.g / 2) ^ 2
+            for j = 1, #p, 3 do
+                local ax, ay = p[j], p[j + 1]
+                local bx, by = p[j + 3] or ax, p[j + 4] or ay
+                local dx, dy = bx - ax, by - ay
+                local l = dx * dx + dy * dy
+                local s = l > 0 and max(0, min(1, ((x - ax) * dx + (y - ay) * dy) / l)) or 0
+                if (ax + s * dx - x) ^ 2 + (ay + s * dy - y) ^ 2 <= lim then return f end
+            end
+        end
+    end
+end
+
+return D
+--[[
+Envio a Google Drive, sin pasar por el PC. Se entra con el acceso para
+aparatos sin teclado: el Kindle ensena un codigo y se acepta en el movil.
+El permiso es `drive.file`: solo ve lo que ha subido el mismo, asi que la
+carpeta la crea la app (en Drive se puede mover o renombrar: la sigue por su
+id).
+
+Google pide que cada programa se identifique. Las claves son del usuario (de
+su proyecto en Google Cloud) y nunca van en el paquete, que es publico: se
+leen de `client_secret*.json`, copiado a la carpeta de datos de la app.
+
+KOReader no comprueba los certificados HTTPS. Aqui se exige uno valido y con
+el nombre del servidor antes de mandar nada.
+
+drive.json = { id, secreto, refresco, carpeta, enviados = { [cuaderno] = { fichero, rev, fecha } } }
+Todo lo de red va en otro proceso, que cuenta como va en `drive-va.json`.
+]]
+
+local app = ...
+local F = app.cargar("archivo")
+local ffiutil = require("ffi/util")
+local json = require("json")
+local lfs = require("libs/libkoreader-lfs")
+local logger = require("logger")
+local UIManager = require("ui/uimanager")
+
+local Dr = {
+    CUENTAS = "https://oauth2.googleapis.com", API = "https://www.googleapis.com",
+    CERTIFICADOS = "data/ca-bundle.crt", CARPETA = "Engawa Cuadernos", ESPERA = 30,
+}
+local PERMISO = "https://www.googleapis.com/auth/drive.file"
+local AJUSTES, VA = app.datos .. "/drive.json", app.datos .. "/drive-va.json"
+
+------------------------------------------------------------------
+-- Lo guardado
+------------------------------------------------------------------
+function Dr.estado()
+    local e = F.json(AJUSTES) or {}
+    if type(e.enviados) ~= "table" then e.enviados = {} end
+    return e
+end
+local function guardar(e) return F.escribir(AJUSTES, json.encode(e)) end
+
+function Dr.conectado()
+    local e = Dr.estado()
+    return e.id and e.secreto and e.refresco and true or false
+end
+
+-- Las claves del fichero que da Google, si esta. Se guardan y se borra el fichero.
+function Dr.claves()
+    for n in lfs.dir(app.datos) do
+        if n:match("^client_secret.*%.json$") then
+            local t = F.json(app.datos .. "/" .. n)
+            local c = t and (t.installed or t.web)
+            if type(c) == "table" and type(c.client_id) == "string" and type(c.client_secret) == "string" then
+                local e = Dr.estado()
+                if e.id ~= c.client_id then e = { enviados = {} } end
+                e.id, e.secreto = c.client_id, c.client_secret
+                if guardar(e) then os.remove(app.datos .. "/" .. n) end
+                break
+            end
+        end
+    end
+    local e = Dr.estado()
+    return e.id and e.secreto and true or false
+end
+
+function Dr.pendientes()
+    local e, r = Dr.estado(), {}
+    for _, c in ipairs(F.lista()) do
+        local x = e.enviados[c.id]
+        if not x or x.rev ~= c.rev then r[#r + 1] = c end
+    end
+    return r
+end
+
+------------------------------------------------------------------
+-- Red (dentro del otro proceso)
+------------------------------------------------------------------
+-- El certificado es de `host`: nombre exacto o comodin de un nivel
+function Dr.es_de(cert, host)
+    local san = cert and cert:extensions()["2.5.29.17"]
+    for _, n in ipairs(san and san.dNSName or {}) do
+        n, host = n:lower(), host:lower()
+        if n == host or n:sub(1, 2) == "*." and host:match("^[^%.]+(%..+)$") == n:sub(2) then return true end
+    end
+    return false
+end
+
+local function conexion()
+    local socket, ssl = require("socket"), require("ssl")
+    local c = { sock = assert(socket.tcp()) }
+    function c:settimeout() return 1 end
+    function c:connect(host, puerto)
+        self.sock:settimeout(Dr.ESPERA)
+        local ok, err = self.sock:connect(host, puerto)
+        if not ok then return nil, err end
+        local s
+        s, err = ssl.wrap(self.sock, { mode = "client", protocol = "any", verify = "peer", cafile = Dr.CERTIFICADOS,
+                                       options = { "all", "no_sslv2", "no_sslv3", "no_tlsv1", "no_tlsv1_1" } })
+        if not s then return nil, "tls: " .. tostring(err) end
+        self.sock = s
+        s:sni(host)
+        s:settimeout(Dr.ESPERA)
+        ok, err = s:dohandshake()
+        if not ok then return nil, "tls: " .. tostring(err) end
+        if not Dr.es_de(s:getpeercertificate(), host) then return nil, "tls: el certificado no es de " .. host end
+        for nombre, f in pairs(getmetatable(s).__index) do
+            if type(f) == "function" and nombre ~= "settimeout" and nombre ~= "connect" then
+                self[nombre] = function(yo, ...) return f(yo.sock, ...) end
+            end
+        end
+        return 1
+    end
+    function c:close() return self.sock:close() end
+    return c
+end
+
+-- Devuelve codigo, tabla del JSON (o {}) y cabeceras. Sin red, un error con el motivo.
+local function pedir(metodo, url, cuerpo, cab)
+    local ltn12, trozos = require("ltn12"), {}
+    cab = cab or {}
+    cab["Content-Length"] = cuerpo and #cuerpo or metodo ~= "GET" and 0 or nil
+    local ok, codigo, cabeceras = require("socket.http").request{
+        url = url, method = metodo, headers = cab, redirect = false, create = conexion,
+        source = cuerpo and ltn12.source.string(cuerpo) or nil, sink = ltn12.sink.table(trozos),
+    }
+    if not ok then
+        logger.warn("[cuaderno] red:", codigo)
+        if tostring(codigo):match("^tls") then
+            error{ "No se pudo comprobar que al otro lado está Google. Mira que la fecha del Kindle sea correcta. No se ha enviado nada." }
+        end
+        error{ "No hay conexión con Google. Revisa el wifi." }
+    end
+    local bien, t = pcall(json.decode, table.concat(trozos))
+    return codigo, bien and type(t) == "table" and t or {}, cabeceras or {}
+end
+
+local function formulario(t)
+    local r = {}
+    for k, v in pairs(t) do
+        r[#r + 1] = k .. "=" .. v:gsub("[^%w%-%._~]", function(c) return ("%%%02X"):format(c:byte()) end)
+    end
+    return table.concat(r, "&")
+end
+local function cuentas(ruta, t)
+    return pedir("POST", Dr.CUENTAS .. ruta, formulario(t), { ["Content-Type"] = "application/x-www-form-urlencoded" })
+end
+
+local function motivo(codigo, t)
+    local e = t.error
+    if type(e) == "table" then e = e.message or e.status end
+    return ("Google ha contestado con un error (%s: %s)."):format(tostring(codigo), tostring(e or t.error_code or "sin detalle"))
+end
+
+------------------------------------------------------------------
+-- El otro proceso. `trabajo(contar)` llama a contar(tabla) cada vez que hay
+-- algo nuevo; aqui se recibe en `al_contar`, y al acabar, en `al_terminar`.
+------------------------------------------------------------------
+local activo
+function Dr.ocupado() return activo ~= nil end
+
+local function aparte(trabajo, limite, al_contar, al_terminar)
+    if activo then return al_terminar{ error = "Ya hay un envío en marcha." } end
+    os.remove(VA)
+    local pid = ffiutil.runInSubProcess(function()
+        local va = {}
+        local function contar(t)
+            for k, v in pairs(t) do va[k] = v end
+            F.escribir(VA, json.encode(va))
+        end
+        local ok, err = pcall(trabajo, contar)
+        if not ok then
+            if type(err) ~= "table" then logger.warn("[cuaderno]", err) end
+            contar{ error = type(err) == "table" and err[1] or "Ha fallado el envío. El detalle está en crash.log." }
+        end
+        contar{ fin = true }
+    end)
+    if not pid then return al_terminar{ error = "No se pudo empezar." } end
+    local yo, antes, inicio = {}, nil, os.time()
+    activo = yo
+    local function mirar()
+        if activo ~= yo then return end
+        local hecho = ffiutil.isSubProcessDone(pid)
+        local t = F.leer(VA)
+        local va = t and F.json(VA)
+        if va and t ~= antes then
+            antes = t
+            if al_contar then al_contar(va) end
+        end
+        if not hecho and os.time() - inicio <= limite then return UIManager:scheduleIn(0.5, mirar) end
+        if not hecho then ffiutil.terminateSubProcess(pid) end
+        activo = nil
+        os.remove(VA)
+        va = va or {}
+        if not va.fin and not va.error then va.error = "Se ha cortado antes de terminar." end
+        al_terminar(va)
+    end
+    UIManager:scheduleIn(0.5, mirar)
+    return function()  -- cancelar
+        if activo ~= yo then return end
+        activo = nil
+        ffiutil.terminateSubProcess(pid)
+        local function recoger()  -- para que no quede zombi
+            if ffiutil.isSubProcessDone(pid) then os.remove(VA) else UIManager:scheduleIn(1, recoger) end
+        end
+        recoger()
+    end
+end
+
+------------------------------------------------------------------
+-- Conectar. al_codigo(codigo, direccion) cuando Google lo da;
+-- al_terminar(nil) si se acepta, o el motivo. Devuelve como cancelar.
+------------------------------------------------------------------
+function Dr.conectar(al_codigo, al_terminar)
+    local e, ensenado = Dr.estado(), false
+    return aparte(function(contar)
+        local c, t = cuentas("/device/code", { client_id = e.id, scope = PERMISO })
+        if c ~= 200 or type(t.device_code) ~= "string" or type(t.user_code) ~= "string" then
+            error{ t.error == "invalid_client" and "Google no reconoce las claves. Tienen que ser del tipo «TV y dispositivos de entrada limitada»." or motivo(c, t) }
+        end
+        contar{ codigo = t.user_code, direccion = t.verification_url or t.verification_uri or "https://www.google.com/device" }
+        local pausa, fin = tonumber(t.interval) or 5, os.time() + math.min(1800, tonumber(t.expires_in) or 1800)
+        while os.time() < fin do
+            ffiutil.sleep(pausa)
+            local c2, r = cuentas("/token", { client_id = e.id, client_secret = e.secreto, device_code = t.device_code,
+                                              grant_type = "urn:ietf:params:oauth:grant-type:device_code" })
+            if c2 == 200 and type(r.refresh_token) == "string" then
+                if type(r.scope) == "string" and not r.scope:find("drive.file", 1, true) then
+                    error{ "Falta el permiso de Drive: al aceptar, marca su casilla." }
+                end
+                return contar{ refresco = r.refresh_token }
+            elseif r.error == "slow_down" then
+                pausa = pausa + 5
+            elseif r.error == "access_denied" then
+                error{ "No se ha aceptado el permiso en Google." }
+            elseif r.error ~= "authorization_pending" then
+                error{ motivo(c2, r) }
+            end
+        end
+        error{ "El código ha caducado. Vuelve a intentarlo." }
+    end, 1900, function(va)
+        if va.codigo and not ensenado and not va.fin then
+            ensenado = true
+            al_codigo(va.codigo, va.direccion)
+        end
+    end, function(va)
+        if va.refresco then
+            local s = Dr.estado()
+            s.refresco = va.refresco
+            if not guardar(s) then va.error = "No se pudo guardar la conexión." end
+        end
+        al_terminar(va.error)
+    end)
+end
+
+-- Olvida la cuenta aqui y retira el permiso en Google. Las claves se quedan.
+function Dr.desconectar(al_terminar)
+    local e = Dr.estado()
+    guardar{ id = e.id, secreto = e.secreto, enviados = {} }
+    if not e.refresco then return al_terminar() end
+    aparte(function() cuentas("/revoke", { token = e.refresco }) end, 60, nil, function(va) al_terminar(va.error) end)
+end
+
+------------------------------------------------------------------
+-- Enviar: cada cuaderno es un PDF. El que ya esta en Drive se actualiza.
+------------------------------------------------------------------
+local function enviar(e, lista, contar)
+    local c, t = cuentas("/token", { client_id = e.id, client_secret = e.secreto, refresh_token = e.refresco, grant_type = "refresh_token" })
+    if t.error == "invalid_grant" then
+        contar{ caducado = true }
+        error{ "Google ha cerrado el acceso. Vuelve a conectar la cuenta." }
+    end
+    if c ~= 200 or type(t.access_token) ~= "string" then error{ motivo(c, t) } end
+    local llave = "Bearer " .. t.access_token
+    local function api(metodo, ruta, meta)
+        return pedir(metodo, Dr.API .. ruta, meta and json.encode(meta),
+                     { Authorization = llave, ["Content-Type"] = meta and "application/json; charset=UTF-8" or nil })
+    end
+    -- Sigue en Drive y fuera de la papelera
+    local function sigue(id)
+        if type(id) ~= "string" or not id:match("^[%w_%-]+$") then return false end
+        local c2, r = api("GET", "/drive/v3/files/" .. id .. "?fields=id,trashed")
+        if c2 == 404 then return false end
+        if c2 ~= 200 then error{ motivo(c2, r) } end
+        return not r.trashed
+    end
+
+    local carpeta = e.carpeta
+    if not sigue(carpeta) then
+        local c2, r = api("POST", "/drive/v3/files?fields=id", { name = Dr.CARPETA, mimeType = "application/vnd.google-apps.folder" })
+        if c2 ~= 200 or type(r.id) ~= "string" then error{ motivo(c2, r) } end
+        carpeta = r.id
+        contar{ carpeta = carpeta }
+    end
+
+    local hechos = {}
+    for i, x in ipairs(lista) do
+        contar{ paso = i, nombre = x.nombre }
+        local pdf = F.pdf(x.ruta)
+        local antes = e.enviados[x.id] and e.enviados[x.id].fichero
+        local meta = { name = F.nombre_fichero(x.nombre) .. ".pdf" }
+        local ya = sigue(antes)
+        if not ya then meta.parents, meta.mimeType = { carpeta }, "application/pdf" end
+        -- En dos pasos (subida reanudable): vale para cualquier tamano
+        local texto = json.encode(meta)
+        local c2, r, cab = pedir(ya and "PATCH" or "POST",
+            Dr.API .. "/upload/drive/v3/files" .. (ya and "/" .. antes or "") .. "?uploadType=resumable&fields=id", texto,
+            { Authorization = llave, ["Content-Type"] = "application/json; charset=UTF-8",
+              ["X-Upload-Content-Type"] = "application/pdf", ["X-Upload-Content-Length"] = #pdf })
+        local destino = cab.location
+        if c2 ~= 200 or type(destino) ~= "string" then error{ motivo(c2, r) } end
+        if destino:sub(1, #Dr.API + 1) ~= Dr.API .. "/" then error{ "Google ha dado una dirección de subida rara. No se ha enviado." } end
+        c2, r = pedir("PUT", destino, pdf, { ["Content-Type"] = "application/pdf" })
+        if c2 ~= 200 and c2 ~= 201 or type(r.id) ~= "string" then error{ motivo(c2, r) } end
+        hechos[#hechos + 1] = { id = x.id, fichero = r.id, rev = x.rev, fecha = os.time() }
+        contar{ hechos = hechos }
+    end
+end
+
+-- al_contar(paso, total, nombre); al_terminar(motivo o nil, cuantos)
+function Dr.enviar(lista, al_contar, al_terminar)
+    local e = Dr.estado()
+    return aparte(function(contar) enviar(e, lista, contar) end, 1800, function(va)
+        if va.paso and not va.fin then al_contar(va.paso, #lista, va.nombre) end
+    end, function(va)
+        -- Lo que llego se apunta, aunque despues fallara algo
+        local s = Dr.estado()
+        s.carpeta = va.carpeta or s.carpeta
+        if va.caducado then s.refresco = nil end
+        for _, h in ipairs(va.hechos or {}) do s.enviados[h.id] = { fichero = h.fichero, rev = h.rev, fecha = h.fecha } end
+        guardar(s)
+        al_terminar(va.error, #(va.hechos or {}))
+    end)
+end
+
+return Dr
+{
+  "id": "cuaderno",
+  "nombre": "Cuaderno",
+  "resumen": "Escribe a mano con bolígrafo, lápiz o pluma, con plantillas, y envíalo a Google Drive en PDF.",
+  "version": 1,
+  "engawa_min": 2026122502
+}
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#000000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M19 11.5V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8"/><path d="M3.5 7.5h3M3.5 12h3M3.5 16.5h3"/><path d="M10 14.5 11 11 18.5 3.5 21 6 13.5 13.5Z"/><path d="M10 17.5h5.5"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#000000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 20.5 5 16 16.5 4.5 19.5 7.5 8 19Z"/><path d="M13.5 7.5 16.5 10.5"/><path d="M18.2 5.8 20.5 3.5"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 20.5 5 16 16.5 4.5 19.5 7.5 8 19Z"/><path d="M13.5 7.5 16.5 10.5"/><path d="M18.2 5.8 20.5 3.5"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "undo" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M289-200q-13 0-21.5-8.5T259-230q0-13 8.5-21.5T289-260h280q70 0 120.5-46.5T740-422q0-69-50.5-115.5T569-584H274l93 93q9 9 9 21t-9 21q-9 9-21 9t-21-9L181-593q-5-5-7-10t-2-11q0-6 2-11t7-10l144-144q9-9 21-9t21 9q9 9 9 21t-9 21l-93 93h294q95 0 163.5 64T800-422q0 94-68.5 158T568-200H289Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "ink_eraser" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M678-220h173q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H618l60-60Zm-486 60q-5.91 0-11.46-2-5.54-2-10.54-7l-72-75q-18-17-17.5-41.5T97-327l458-498q16-17 40.57-17 24.56 0 41.43 17l205 215q17 17 18 42t-16 42L512-170q-4.55 5-10.24 7.5T490-160H192Zm288-60 324-352-207-217-455 503 64 66h274Zm0-260Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "ink_eraser" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#FFFFFF" d="M678-220h173q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32-8.63 8.5-21.38 8.5H618l60-60Zm-486 60q-5.91 0-11.46-2-5.54-2-10.54-7l-72-75q-18-17-17.5-41.5T97-327l458-498q16-17 40.57-17 24.56 0 41.43 17l205 215q17 17 18 42t-16 42L512-170q-4.55 5-10.24 7.5T490-160H192Zm288-60 324-352-207-217-455 503 64 66h274Zm0-260Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#000000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M8.5 10h7M8.5 13.5h7M8.5 17h4.5"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "edit" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M180-180h44l472-471-44-44-472 471v44Zm-30 60q-13 0-21.5-8.5T120-150v-73q0-12 5-23.5t13-19.5l557-556q8-8 19-12.5t23-4.5q11 0 22 4.5t20 12.5l44 44q9 9 13 20t4 22q0 11-4.5 22.5T823-694L266-138q-8 8-19.5 13t-23.5 5h-73Zm629-617-41-41 41 41Zm-105 64-22-22 44 44-22-22Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "edit" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#FFFFFF" d="M180-180h44l472-471-44-44-472 471v44Zm-30 60q-13 0-21.5-8.5T120-150v-73q0-12 5-23.5t13-19.5l557-556q8-8 19-12.5t23-4.5q11 0 22 4.5t20 12.5l44 44q9 9 13 20t4 22q0 11-4.5 22.5T823-694L266-138q-8 8-19.5 13t-23.5 5h-73Zm629-617-41-41 41 41Zm-105 64-22-22 44 44-22-22Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "more_vert" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M479.86-160Q460-160 446-174.14t-14-34Q432-228 446.14-242t34-14Q500-256 514-241.86t14 34Q528-188 513.86-174t-34 14Zm0-272Q460-432 446-446.14t-14-34Q432-500 446.14-514t34-14Q500-528 514-513.86t14 34Q528-460 513.86-446t-34 14Zm0-272Q460-704 446-718.14t-14-34Q432-772 446.14-786t34-14Q500-800 514-785.86t14 34Q528-732 513.86-718t-34 14Z"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#000000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 20.5 6.5 9.5 13 6 18 11 14.5 17.5Z"/><path d="M3.5 20.5 10 14"/><circle cx="11.2" cy="12.8" r="1.6"/><path d="M13 6 15.5 3.5 20.5 8.5 18 11"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24"><g fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 20.5 6.5 9.5 13 6 18 11 14.5 17.5Z"/><path d="M3.5 20.5 10 14"/><circle cx="11.2" cy="12.8" r="1.6"/><path d="M13 6 15.5 3.5 20.5 8.5 18 11"/></g></svg>
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Material Symbols Rounded "redo" (Google, Apache License 2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 960 960"><g transform="translate(0 960)"><path fill="#000000" d="M686-584H391q-70 0-120.5 46.5T220-422q0 69 50.5 115.5T391-260h280q13 0 21.5 8.5T701-230q0 13-8.5 21.5T671-200H392q-95 0-163.5-64T160-422q0-94 68.5-158T392-644h294l-93-93q-9-9-9-21t9-21q9-9 21-9t21 9l144 144q5 5 7 10t2 11q0 6-2 11t-7 10L635-449q-9 9-21 9t-21-9q-9-9-9-21t9-21l93-93Z"/></g></svg>
+--[[
+El lapiz: recibe sus muestras antes que los gestos de KOReader y las pasa
+a la vista en coordenadas de pantalla. Tambien dice cuando un toque del
+dedo puede ser la palma.
+
+El Scribe tiene dos sensores, el del lapiz y el de los dedos, y KOReader
+junta los dos con un solo "contacto actual". Como el nucleo solo dice de
+que contacto habla cuando cambia, con la mano apoyada las coordenadas de
+la palma caian en el lapiz y las del lapiz en el dedo. Aqui se separan en
+el origen, antes de que KOReader las apunte: el sensor de los dedos usa
+siempre codigos ABS_MT_* y el del lapiz no.
+]]
+
+local Device = require("device")
+local UIManager = require("ui/uimanager")
+local time = require("ui/time")
+local ffi = require("ffi")
+local C = ffi.C
+require("ffi/linux_input_h")
+local Input, Screen = Device.input, Device.screen
+
+local LAPIZ, GOMA = 1, 2
+local SALTO = 500    -- px entre dos muestras seguidas: uno suelto es un dato malo
+local ESPERA = 500   -- ms sin lapiz ni palma hasta volver a hacer caso al dedo
+
+local L = { presion = nil, visto = nil }
+
+------------------------------------------------------------------
+-- Eventos crudos
+------------------------------------------------------------------
+local dedos = {}           -- contactos del sensor tactil que siguen apoyados
+local ranura = nil         -- el ultimo que nombro ese sensor
+local de_dedos = false     -- el paquete en curso es suyo
+
+local function es_mt(c) return c >= C.ABS_MT_SLOT and c <= C.ABS_MT_TOOL_Y end
+
+local function lapiz_cerca(inp)
+    local m = inp.pen_slot and inp.ev_slots[inp.pen_slot]
+    return m ~= nil and (m.tool == LAPIZ or m.tool == GOMA)
+end
+
+local function filtrar(inp, ev)
+    if ev.type == C.EV_SYN then
+        if ev.code == C.SYN_REPORT then de_dedos = false end
+        return
+    end
+    if ev.type == C.EV_ABS and es_mt(ev.code) then
+        ranura = ranura or inp.main_finger_slot or 0
+        if ev.code == C.ABS_MT_SLOT then
+            ranura = ev.value
+        elseif not de_dedos then
+            inp:setupSlotData(ranura)  -- no lo dice porque para el no ha cambiado
+        end
+        de_dedos = true
+        if ev.code == C.ABS_MT_TRACKING_ID then
+            -- Contacto nuevo, sin otros y con el lapiz ya lejos: es un dedo
+            if ev.value ~= -1 and next(dedos) == nil
+               and not (L.visto and time.now() - L.visto < time.ms(ESPERA)) then L.palma = false end
+            dedos[ranura] = ev.value ~= -1 or nil
+            if next(dedos) == nil then L.sin_dedos = time.now() end
+        end
+        if next(dedos) ~= nil and lapiz_cerca(inp) then L.palma = true end
+    elseif not de_dedos then
+        if ev.type == C.EV_ABS and ev.code == C.ABS_PRESSURE then L.presion = ev.value end
+        if (ev.type == C.EV_ABS and (ev.code == C.ABS_X or ev.code == C.ABS_Y)
+            or ev.type == C.EV_KEY and ev.code == C.BTN_TOUCH) and lapiz_cerca(inp) then
+            inp:setupSlotData(inp.pen_slot)
+        end
+    end
+end
+
+-- El gancho de KOReader no se puede quitar: se pone una sola vez, aunque la
+-- app se abra muchas, y sin la app delante no hace nada
+local function enganchar()
+    if not Input.registerEventAdjustHook then return end
+    if not Input._engawa_lapiz then
+        local g = {}
+        Input._engawa_lapiz = g
+        Input:registerEventAdjustHook(function(inp, ev) if g.filtrar then g.filtrar(inp, ev) end end)
+    end
+    dedos, ranura, de_dedos = {}, nil, false
+    Input._engawa_lapiz.filtrar = filtrar
+end
+
+-- 0.45 .. 1.4 segun la presion; 1 si el aparato no la da
+function L.fuerza()
+    if not L.presion or L.presion <= 0 then return 1 end
+    return 0.45 + 0.95 * math.min(1, L.presion / 4096) ^ 0.6
+end
+
+-- Las muestras vienen en la orientacion de fabrica
+local function girar(x, y)
+    local m = Screen:getTouchRotation()
+    if m == Screen.DEVICE_ROTATED_CLOCKWISE then return Screen:getWidth() - y, x end
+    if m == Screen.DEVICE_ROTATED_UPSIDE_DOWN then return Screen:getWidth() - x, Screen:getHeight() - y end
+    if m == Screen.DEVICE_ROTATED_COUNTER_CLOCKWISE then return y, Screen:getHeight() - x end
+    return x, y
+end
+
+------------------------------------------------------------------
+-- La vista tiene: encima(), lapiz_admite(x, y), lapiz_baja(x, y, goma),
+-- lapiz_mueve(x, y), lapiz_sube() y lapiz_toca(x, y), para los botones
+------------------------------------------------------------------
+function L.conectar(vista)
+    if not Input.registerStylusCallback or L.vista then return false end
+    enganchar()
+    L.vista, L.anterior, L.abajo = vista, Input.stylus_callback, false
+    -- De quien es el contacto: "dibujo", "boton" o "ajeno" (empezo con otra
+    -- pantalla encima, y es de KOReader)
+    local de
+    local ux, uy, bx, by, dudoso, aviso
+    L.funcion = function(_, m)
+        local v = L.vista
+        if not v then return false end
+        local es_lapiz = m.tool == LAPIZ or m.tool == GOMA
+        if es_lapiz then
+            L.visto = time.now()
+            if next(dedos) ~= nil then L.palma = true end
+        end
+        if not (es_lapiz and m.id ~= nil and m.id ~= -1 and m.x and m.y) then
+            local era = de
+            de, L.abajo = nil, false
+            if era == "dibujo" then
+                v:lapiz_sube()
+            elseif era == "boton" and math.abs(ux - bx) + math.abs(uy - by) < Screen:scaleBySize(24) then
+                -- El toque lo damos nosotros: con la palma apoyada, KOReader
+                -- veria un gesto de dos dedos
+                UIManager:nextTick(function() v:lapiz_toca(bx, by) end)
+            end
+            if era then return era ~= "ajeno" end
+            return es_lapiz and v:encima()  -- en el aire
+        end
+        if de == "ajeno" then return false end
+        local x, y = girar(m.x, m.y)
+        if not de then
+            if not v:encima() then
+                de = "ajeno"
+                return false
+            end
+            ux, uy, bx, by, dudoso = x, y, x, y, nil
+            -- Los trazos no pasan por UIManager: sin esto el Kindle se dormiria
+            if not aviso or time.now() - aviso > time.s(10) then
+                aviso = time.now()
+                UIManager.event_hook:execute("InputEvent")
+            end
+            de = v:lapiz_admite(x, y) and "dibujo" or "boton"
+            if de == "dibujo" then
+                L.abajo = true
+                v:lapiz_baja(x, y, m.tool == GOMA)
+            end
+            return true
+        end
+        if x == ux and y == uy then return true end
+        if math.abs(x - ux) + math.abs(y - uy) > SALTO then
+            -- Si la siguiente muestra confirma el sitio, el lapiz iba deprisa
+            local antes = dudoso
+            dudoso = { x, y }
+            if not antes or math.abs(x - antes[1]) + math.abs(y - antes[2]) > SALTO then return true end
+        end
+        ux, uy, dudoso = x, y, nil
+        if de == "dibujo" then v:lapiz_mueve(x, y) end
+        return true
+    end
+    Input:registerStylusCallback(L.funcion)
+    return true
+end
+
+-- Se devuelve el lapiz a quien lo tuviera
+function L.soltar()
+    if not L.vista then return end
+    if Input.stylus_callback == L.funcion then
+        if L.anterior then Input:registerStylusCallback(L.anterior) else Input:unregisterStylusCallback() end
+    end
+    if Input._engawa_lapiz then Input._engawa_lapiz.filtrar = nil end
+    L.vista, L.anterior, L.funcion, L.abajo, L.palma = nil, nil, nil, false, false
+end
+
+-- El toque puede ser de la mano que sujeta el lapiz: el lapiz esta o estaba
+-- cerca, o ese contacto ya estaba apoyado mientras se escribia
+function L.puede_ser_palma()
+    local ahora, margen = time.now(), time.ms(ESPERA)
+    if L.abajo or L.visto and ahora - L.visto < margen then return true end
+    if not L.palma then return false end
+    if next(dedos) ~= nil or L.sin_dedos and ahora - L.sin_dedos < margen then return true end
+    L.palma = false
+    return false
+end
+
+return L
+--[[
+Lo comun de las pantallas en las que se dibuja con el lapiz (Dibujo y
+Kraft): el lienzo, el refresco, los dedos, el zoom, guardar y abrir. Cada
+app hereda de aqui y pone sus barras y lo que hace el lapiz.
+
+El lapiz dibuja y los dedos mueven el lienzo (deslizar) y cambian el
+zoom (pellizcar). Mientras se dibuja se pinta directo en la pantalla con
+el refresco rapido, y al parar se repasa la zona con el normal.
+
+La app da: documento_nuevo(), leer_opciones(), construir(), estado(),
+marco(t, f), caja_marco(f), lapiz_baja, lapiz_mueve, lapiz_sube, historia,
+capas, menu y enviar.
+]]
+
+local app = ...
+local F = app.cargar("archivo")
+local L = app.cargar("lapiz")
+
+local Blitbuffer = require("ffi/blitbuffer")
+local ButtonDialog = require("ui/widget/buttondialog")
+local CenterContainer = require("ui/widget/container/centercontainer")
+local ConfirmBox = require("ui/widget/confirmbox")
+local Device = require("device")
+local Event = require("ui/event")
+local FrameContainer = require("ui/widget/container/framecontainer")
+local Geom = require("ui/geometry")
+local GestureRange = require("ui/gesturerange")
+local HorizontalGroup = require("ui/widget/horizontalgroup")
+local HorizontalSpan = require("ui/widget/horizontalspan")
+local InfoMessage = require("ui/widget/infomessage")
+local InputContainer = require("ui/widget/container/inputcontainer")
+local InputDialog = require("ui/widget/inputdialog")
+local LeftContainer = require("ui/widget/container/leftcontainer")
+local TextWidget = require("ui/widget/textwidget")
+local UIManager = require("ui/uimanager")
+local Widget = require("ui/widget/widget")
+local ffi = require("ffi")
+local logger = require("logger")
+local time = require("ui/time")
+local P = app.piezas
+local Screen = Device.screen
+local S, cara = P.S, P.cara
+
+-- El hueco del lienzo: solo copia lo ya pintado
+local Hueco = Widget:extend{ vista = nil, w = 0, h = 0 }
+function Hueco:getSize() return Geom:new{ w = self.w, h = self.h } end
+function Hueco:paintTo(bb, x, y)
+    self.dimen = Geom:new{ x = x, y = y, w = self.w, h = self.h }
+    local t = self.vista.t
+    if t and t.bb then bb:blitFrom(t.bb, x, y, 0, 0, self.w, self.h) end
+end
+
+local Lienzo = InputContainer:extend{
+    name = "engawa_lienzo",
+    NOMBRE = {}, INICIAL = nil,   -- herramientas: { id = "Nombre" } y la primera
+    ENVIAR = "Enviar", LISTA = "Documentos",
+    T = nil, PPM = 1, AJUSTES = nil,  -- pintor, pixeles por unidad y clave de ajustes
+    ZOOMS = { 0.25, 0.5, 1, 2, 4 },
+    REPOSO = 0.8,  -- s sin tocar nada hasta el refresco bueno, con grises
+    covers_fullscreen = true,
+    ruta = nil,
+}
+
+function Lienzo:init()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.key_events = { Cerrar = { { Device.input.group.Back } } }
+    local todo = function() return self.dimen end
+    self.ges_events = {
+        Desliza = { GestureRange:new{ ges = "swipe", range = todo } },
+        Abre = { GestureRange:new{ ges = "spread", range = todo } },
+        Pellizca = { GestureRange:new{ ges = "pinch", range = todo } },
+        Arrastra = { GestureRange:new{ ges = "pan", range = todo } },
+        Suelta = { GestureRange:new{ ges = "pan_release", range = todo } },
+    }
+    self.zoom, self.celdas = 1, {}
+    self._refrescar = function() self:refrescar(true) end
+    self._repasar = function() self:repasar() end
+    self._guardar = function() self:guardar() end
+    self._reconocer = function() self:terminar() end
+    -- La ultima posicion, si el lapiz se para justo cuando tocaba esperar
+    self._alcanzar = function()
+        local g = self.gesto
+        if self.cerrada or not g or not g.ux then return end
+        g.t = nil
+        if self.fig then self:estirar(g.ux, g.uy) else self:arrastrar(g.ux, g.uy) end
+    end
+    self:cargar(self.ruta or F.ultimo())
+    self:construir()
+end
+
+-- `nuevo` es el documento vacio si no hay ruta
+function Lienzo:cargar(ruta, nuevo)
+    local doc = ruta and F.abrir(ruta) or nuevo
+    if ruta and not doc then logger.warn("[" .. app.id .. "] no se pudo abrir", ruta) end
+    self.doc = doc or self:documento_nuevo()
+    self.ruta = doc and ruta or F.nueva_ruta()
+    self:leer_opciones()
+    self.guardado = self.doc.cambios
+    self.selec, self.fig, self.oculta = nil, nil, nil
+end
+
+function Lienzo:guardar()
+    UIManager:unschedule(self._guardar)
+    if self.doc.cambios == self.guardado then return true end
+    if F.guardar(self.doc, self.ruta) then
+        self.guardado = self.doc.cambios
+        return true
+    end
+    UIManager:show(InfoMessage:new{ text = "No se pudo guardar. ¿Queda espacio en el Kindle?" })
+    return false
+end
+
+-- Lo que quede a medias antes de guardar o cambiar de documento
+function Lienzo:terminar() end
+
+-- Tras cada cambio: se guarda solo en cuanto se para un momento
+function Lienzo:cambiado()
+    UIManager:unschedule(self._guardar)
+    UIManager:scheduleIn(3, self._guardar)
+end
+
+------------------------------------------------------------------
+-- Barras
+------------------------------------------------------------------
+function Lienzo.icono(nombre) return app.carpeta .. "/iconos/" .. nombre .. ".svg" end
+
+function Lienzo.boton(nombre, lado, al_tocar)
+    return P.Toque:new{
+        ancho = lado, alto = S(48), al_tocar = al_tocar,
+        CenterContainer:new{ dimen = Geom:new{ w = lado, h = S(48) }, P.icono(Lienzo.icono(nombre), S(24)) },
+    }
+end
+
+function Lienzo.letra(t, tam, fuente, ancho)
+    return TextWidget:new{ text = t, face = cara(fuente or P.LETRA, tam), padding = 0, max_width = ancho }
+end
+local boton, letra = Lienzo.boton, Lienzo.letra
+
+-- Un boton de herramienta, en negro si es la que se usa
+function Lienzo:boton_herramienta(h, lado, alto, fondo)
+    local activa = self.op.herramienta == h
+    local caja = fondo and S(36) or S(42)
+    return P.Toque:new{
+        ancho = lado, alto = alto, al_tocar = function() self:herramienta(h) end,
+        CenterContainer:new{
+            dimen = Geom:new{ w = lado, h = alto },
+            FrameContainer:new{
+                bordersize = 0, padding = 0, margin = 0, radius = fondo and caja / 2 or S(10),
+                background = activa and P.NEGRO or fondo or P.BLANCO,
+                CenterContainer:new{ dimen = Geom:new{ w = caja, h = caja },
+                    P.icono(Lienzo.icono(h .. (activa and "_b" or "")), S(26)) },
+            },
+        },
+    }
+end
+
+function Lienzo:barra_arriba(W)
+    local alto, lado = S(48), S(42)
+    local zoom = letra(("%d%%"):format(self.zoom * 100), 15)
+    local enviar = P.pildora(self.ENVIAR, function() self:enviar() end, true, S(34), 14)
+    local derecha = HorizontalGroup:new{
+        align = "center",
+        boton("deshacer", lado, function() self:historia("deshacer") end),
+        boton("rehacer", lado, function() self:historia("rehacer") end),
+        boton("menos", lado, function() self:acercar(-1) end),
+        CenterContainer:new{ dimen = Geom:new{ w = S(46), h = alto }, zoom },
+        boton("mas", lado, function() self:acercar(1) end),
+        boton("capas", lado, function() self:capas() end),
+        boton("menu", lado, function() self:menu() end),
+        enviar,
+        HorizontalSpan:new{ width = S(10) },
+    }
+    local ancho = W - derecha:getSize().w - S(44)
+    return HorizontalGroup:new{
+        align = "center",
+        P.Toque:new{ ancho = S(44), alto = alto, al_tocar = function() self:onCerrar() end,
+            CenterContainer:new{ dimen = Geom:new{ w = S(44), h = alto }, P.icono("chevron.left", S(26)) } },
+        P.Toque:new{ ancho = ancho, alto = alto, al_tocar = function() self:renombrar() end,
+            LeftContainer:new{ dimen = Geom:new{ w = ancho, h = alto },
+                letra(self.doc.nombre, 18, P.LETRA_NEGRITA, ancho - S(8)) } },
+        derecha,
+    }
+end
+
+-- El lienzo, de ese tamano; se rehace solo si ha cambiado
+function Lienzo:hueco(ancho, alto)
+    if not self.t or self.t.w ~= ancho or self.t.h ~= alto then
+        local ox, oy = self.t and self.t.ox or -5, self.t and self.t.oy or -5
+        if self.t then self.t:libre() self.previa:libre() end
+        self.t = self.T.nuevo(ancho, alto, self.PPM * self.zoom, ox, oy)
+        self.previa = self.T.nuevo(ancho, alto, self.PPM * self.zoom, ox, oy)
+        self.z_previa = nil
+        self:pintar_todo()
+    end
+    return Hueco:new{ vista = self, w = ancho, h = alto }
+end
+
+function Lienzo:paintTo(bb, x, y)
+    self.celdas = {}  -- vuelven los grises
+    InputContainer.paintTo(self, bb, x, y)
+    self:pintar_estado(bb)
+end
+
+function Lienzo:pintar_estado(bb)
+    local W, H = self.dimen.w, self.dimen.h
+    local y = H - self.alto_estado
+    bb:paintRect(0, y, W, self.alto_estado, P.BLANCO)
+    local der = letra(self:estado(), 14)
+    local izq = letra(self.info or self.NOMBRE[self.op.herramienta], 14, nil, W - der:getSize().w - S(42))
+    local dy = math.floor((self.alto_estado - izq:getSize().h) / 2)
+    izq:paintTo(bb, S(14), y + dy)
+    der:paintTo(bb, W - der:getSize().w - S(14), y + dy)
+    izq:free()
+    der:free()
+end
+
+-- Barras nuevas; el lienzo solo se refresca si `todo`
+function Lienzo:redibujar(todo)
+    if self.cerrada then return end
+    if self[1] then self[1]:free() end
+    self:construir()
+    if todo then return UIManager:setDirty(self, "ui") end
+    local W, H = self.dimen.w, self.dimen.h
+    UIManager:setDirty(self, "ui", Geom:new{ x = 0, y = 0, w = W, h = self.arriba })
+    UIManager:setDirty(self, "ui", Geom:new{ x = 0, y = self.arriba, w = self.lado, h = H - self.arriba - self.alto_estado })
+    UIManager:setDirty(self, "ui", Geom:new{ x = 0, y = H - self.alto_estado, w = W, h = self.alto_estado })
+end
+
+------------------------------------------------------------------
+-- Lienzo
+------------------------------------------------------------------
+function Lienzo:pintar_todo()
+    self.t:pintar(self.doc, nil, self.op.rejilla and self.op.paso or nil, self.oculta)
+    if self.selec then self:marco(self.t, self.selec) end
+end
+
+function Lienzo:repintar()
+    self:pintar_todo()
+    self:mostrar{ 0, 0, self.t.w, self.t.h }
+end
+
+function Lienzo:geom(z)
+    return Geom:new{ x = self.lx + z[1], y = self.ly + z[2], w = z[3] - z[1], h = z[4] - z[2] }
+end
+
+-- Lleva a la pantalla una zona ya pintada: con la respuesta rapida sale ya, sin
+-- grises, y se repasa al parar. Con otra ventana encima, siempre el normal.
+function Lienzo:mostrar(z)
+    if z[3] <= z[1] or z[4] <= z[2] then return end
+    if self.op.rapido and self:encima() then
+        self.con_du = true
+        self:ensuciar(z, self.t)
+        self:refrescar(true)
+    else
+        UIManager:setDirty(self, "ui", self:geom(z))
+    end
+end
+
+-- Vuelve a pintar lo que ocupa una caja en mm y lo lleva a la pantalla
+function Lienzo:repintar_caja(x0, y0, x1, y1)
+    local z = self.t:pintar(self.doc, self.t:zona(x0, y0, x1, y1), self.op.rejilla and self.op.paso or nil, self.oculta)
+    if self.selec then self:marco(self.t, self.selec) end
+    self:ensuciar(z, self.t)
+    self:refrescar(true)
+end
+
+-- Copia una zona del lienzo `t` a la pantalla y la apunta para refrescar
+function Lienzo:ensuciar(z, t)
+    if z[3] <= z[1] or z[4] <= z[2] then return end
+    if self.op.rapido then z = self:en_blanco_y_negro(z, t) else Screen.bb:blitFrom(t.bb, self.lx + z[1], self.ly + z[2], z[1], z[2], z[3] - z[1], z[4] - z[2]) end
+    local function unir(a)
+        if not a then return { z[1], z[2], z[3], z[4] } end
+        return { math.min(a[1], z[1]), math.min(a[2], z[2]), math.max(a[3], z[3]), math.max(a[4], z[4]) }
+    end
+    self.sucio, self.por_repasar = unir(self.sucio), unir(self.por_repasar)
+end
+
+------------------------------------------------------------------
+-- Respuesta rapida (op.rapido, solo en Kraft). El panel no va a mas hercios:
+-- lo que cambia es la onda. A2 es la mas corta que tiene, pero solo pasa de
+-- blanco o negro a blanco o negro. Asi que mientras se trabaja la zona va sin
+-- grises: la primera vez con DU, que admite venir de un gris, y desde
+-- entonces con A2. Al parar, `repasar` devuelve los grises.
+------------------------------------------------------------------
+local CELDA = 64          -- lado de los cuadros en que se lleva la cuenta
+local CORTE = 0xA0        -- por debajo, negro
+local POCOS = 0.06        -- parte de grises que se pasa por alto: bordes de letras y rejilla
+
+-- Pasa a blanco y negro un BB8 entero
+local function dos_tonos(bb)
+    local p, ancho, salto = ffi.cast("uint8_t*", bb.data), bb:getWidth(), tonumber(bb.stride)
+    for y = 0, bb:getHeight() - 1 do
+        local f = p + y * salto
+        for x = 0, ancho - 1 do f[x] = f[x] < CORTE and 0 or 255 end
+    end
+end
+
+local function grises(bb, x0, y0, x1, y1)
+    local p, salto, n = ffi.cast("uint8_t*", bb.data), tonumber(bb.stride), 0
+    for y = y0, y1 - 1 do
+        local f = p + y * salto
+        for x = x0, x1 - 1 do if f[x] > 24 and f[x] < 250 then n = n + 1 end end
+    end
+    return n / math.max(1, (x1 - x0) * (y1 - y0))
+end
+
+-- Lleva a la pantalla, sin grises, los cuadros que toca la zona. self.celdas:
+-- 1 = ya sin grises, falta pasarlo con DU; 2 = listo para A2
+function Lienzo:en_blanco_y_negro(z, t)
+    local a, b = math.floor(z[1] / CELDA), math.floor(z[2] / CELDA)
+    local c, d = math.ceil(z[3] / CELDA) - 1, math.ceil(z[4] / CELDA) - 1
+    z = { a * CELDA, b * CELDA, math.min(t.w, (c + 1) * CELDA), math.min(t.h, (d + 1) * CELDA) }
+    for j = b, d do
+        for i = a, c do
+            local k = j * 1000 + i
+            if self.con_du then
+                self.celdas[k] = 1  -- va a ir con DU: no hace falta mirar
+            elseif not self.celdas[k] then
+                -- Lo que hay en el panel es el lienzo, no la figura que se arrastra
+                local g = grises(self.t.bb, i * CELDA, j * CELDA, math.min(t.w, (i + 1) * CELDA), math.min(t.h, (j + 1) * CELDA))
+                self.celdas[k] = g < POCOS and 2 or 1
+            end
+        end
+    end
+    local w, h = z[3] - z[1], z[4] - z[2]
+    local bb = Blitbuffer.new(w, h, Blitbuffer.TYPE_BB8)
+    bb:blitFrom(t.bb, 0, 0, z[1], z[2], w, h)
+    dos_tonos(bb)
+    Screen.bb:blitFrom(bb, self.lx + z[1], self.ly + z[2], 0, 0, w, h)
+    bb:free()
+    return z
+end
+
+-- Si la zona ya esta toda en blanco y negro en el panel. Si no, el DU que
+-- viene ahora la deja asi.
+function Lienzo:todo_en_dos(z)
+    if not self.op.rapido then return false end
+    local si, pasar = true, {}
+    for j = math.floor(z[2] / CELDA), math.ceil(z[4] / CELDA) - 1 do
+        for i = math.floor(z[1] / CELDA), math.ceil(z[3] / CELDA) - 1 do
+            local k = j * 1000 + i
+            if self.celdas[k] ~= 2 then si = false end
+            if self.celdas[k] == 1 then pasar[#pasar + 1] = k end
+        end
+    end
+    for _, k in ipairs(pasar) do self.celdas[k] = 2 end
+    return si
+end
+
+-- El lienzo sigue al lapiz o al dedo: una copia sin grises, desplazada. (dx,
+-- dy) en unidades del documento. Al acabar hay que llamar a movido().
+function Lienzo:deslizar(dx, dy)
+    local d, p, t = self.desliz, self.previa, self.t
+    if not d then
+        d = {}
+        self.desliz, self.z_previa = d, nil
+        p.bb:blitFrom(t.bb, 0, 0, 0, 0, t.w, t.h)
+        dos_tonos(p.bb)
+    end
+    d.dx, d.dy = dx, dy
+    local ahora = time.now()
+    if d.t and ahora - d.t < time.ms(80) then return end
+    d.t = ahora
+    local x, y = math.floor(dx * t.ppm + 0.5), math.floor(dy * t.ppm + 0.5)
+    Screen.bb:paintRect(self.lx, self.ly, t.w, t.h, P.BLANCO)
+    local w, h = t.w - math.abs(x), t.h - math.abs(y)
+    if w > 0 and h > 0 then
+        Screen.bb:blitFrom(p.bb, self.lx + math.max(0, x), self.ly + math.max(0, y), math.max(0, -x), math.max(0, -y), w, h)
+    end
+    if d.va then Screen:refreshA2(self.lx, self.ly, t.w, t.h) else Screen:refreshFast(self.lx, self.ly, t.w, t.h) end
+    d.va = true
+end
+
+-- Refresco rapido de lo pintado, sin pasar de uno cada 12 ms
+function Lienzo:refrescar(ya)
+    if not self.sucio then return end
+    local ahora = time.now()
+    if not ya and self.ultimo and ahora - self.ultimo < time.ms(12) then
+        if not self.pendiente then
+            self.pendiente = true
+            UIManager:scheduleIn(0.015, self._refrescar)
+        end
+        return
+    end
+    if self.pendiente then UIManager:unschedule(self._refrescar) self.pendiente = false end
+    self.ultimo = ahora
+    local g, a2 = self:geom(self.sucio), self:todo_en_dos(self.sucio)
+    self.sucio = nil
+    -- Lo que habia antes pudo ser gris aunque ya no lo sea
+    if self.con_du then a2, self.con_du = false, nil end
+    if a2 then Screen:refreshA2(g.x, g.y, g.w, g.h) else Screen:refreshFast(g.x, g.y, g.w, g.h) end
+    UIManager:unschedule(self._repasar)
+    UIManager:scheduleIn(self.REPOSO, self._repasar)
+end
+
+-- Al parar: refresco normal, que devuelve los grises y limpia restos
+function Lienzo:repasar()
+    if self.cerrada or not self.por_repasar then return end
+    if L.abajo or not self:encima() then return UIManager:scheduleIn(0.8, self._repasar) end
+    local g = self:geom(self.por_repasar)
+    self.por_repasar = nil
+    UIManager:setDirty(self, "ui", g)
+end
+
+-- Figura a medio hacer, sobre una copia del lienzo
+function Lienzo:previsualizar(f)
+    local p, t = self.previa, self.t
+    local function restaurar(z)
+        if z and z[3] > z[1] and z[4] > z[2] then
+            p.bb:blitFrom(t.bb, z[1], z[2], z[1], z[2], z[3] - z[1], z[4] - z[2])
+        end
+    end
+    local antes = self.z_previa
+    if not antes then restaurar{ 0, 0, t.w, t.h } else restaurar(antes) end
+    if f then
+        p:figura(self.doc, f)
+        self.z_previa = p:zona(self.doc.caja(f))
+    end
+    if antes then self:ensuciar(antes, p) end
+    if f then self:ensuciar(self.z_previa, p) end
+    self:refrescar()
+end
+
+function Lienzo:informar(t)
+    self.info = t
+    self:pintar_estado(Screen.bb)
+    local H = self.dimen.h
+    Screen:refreshFast(0, H - self.alto_estado, self.dimen.w, self.alto_estado)
+end
+
+------------------------------------------------------------------
+-- Lapiz
+------------------------------------------------------------------
+function Lienzo:encima()
+    local pila = UIManager._window_stack
+    return pila[#pila] ~= nil and pila[#pila].widget == self
+end
+
+function Lienzo:lapiz_admite(x, y)
+    return x >= self.lx and y >= self.ly and x < self.lx + self.t.w and y < self.ly + self.t.h and self:encima()
+end
+
+function Lienzo:mm(x, y) return self.t:mm(x - self.lx, y - self.ly) end
+
+-- Pinta el trazo a mano desde la muestra i
+function Lienzo:trazar(i)
+    local p, n = self.fig.p, #self.fig.p / 3
+    local r = self.fig.g * 1.5
+    local a, b = 3 * i - 2, 3 * n - 2
+    local z = self.t:zona(math.min(p[a], p[b]) - r, math.min(p[a + 1], p[b + 1]) - r,
+                          math.max(p[a], p[b]) + r, math.max(p[a + 1], p[b + 1]) + r)
+    self.t:mano(self.fig, i, n, z)
+    self:ensuciar(z, self.t)
+    self:refrescar()
+end
+
+function Lienzo:esperar(g)
+    UIManager:unschedule(self._alcanzar)
+    if g.t and time.now() - g.t < time.ms(40) then
+        UIManager:scheduleIn(0.045, self._alcanzar)
+        return true
+    end
+    g.t = time.now()
+    return false
+end
+
+function Lienzo:movido()
+    self.desliz = nil
+    self.previa.ox, self.previa.oy, self.previa.ppm = self.t.ox, self.t.oy, self.t.ppm
+    self:repintar()
+end
+
+------------------------------------------------------------------
+-- Dedos: deslizar mueve el lienzo y pellizcar cambia el zoom. Si puede ser
+-- la palma no se hace caso a ningun gesto, tampoco a los de los botones.
+------------------------------------------------------------------
+function Lienzo:handleEvent(ev)
+    if ev.handler == "onGesture" then
+        local ges = ev.args and ev.args[1]
+        if not (ges and ges.lapiz) and L.puede_ser_palma() then
+            if self.desliz and not self.gesto then self:movido() end  -- era la palma: se queda donde estaba
+            return true
+        end
+    end
+    return InputContainer.handleEvent(self, ev)
+end
+
+-- Toque del lapiz en las barras
+function Lienzo:lapiz_toca(x, y)
+    if self.cerrada or not self:encima() then return end
+    self:handleEvent(Event:new("Gesture", { ges = "tap", pos = Geom:new{ x = x, y = y, w = 0, h = 0 },
+                                            time = time.now(), lapiz = true }))
+end
+
+function Lienzo:onArrastra(_, ges)
+    if not self.op.rapido or self.gesto or not ges.relative then return true end
+    local de = ges.start_pos or ges.pos
+    if not self.desliz and (de.x < self.lx or de.y < self.ly or de.y >= self.ly + self.t.h) then return true end
+    self:deslizar(ges.relative.x / self.t.ppm, ges.relative.y / self.t.ppm)
+    return true
+end
+
+-- Fin del arrastre con el dedo. true si lo habia
+function Lienzo:soltar_dedo()
+    local d = self.desliz
+    if not d or self.gesto then return false end
+    self.t.ox, self.t.oy = self.t.ox - d.dx, self.t.oy - d.dy
+    self:movido()
+    return true
+end
+function Lienzo:onSuelta() self:soltar_dedo() return true end
+
+function Lienzo:onDesliza(_, ges)
+    if self:soltar_dedo() then return true end
+    if not ges.pos or ges.pos.y < self.ly or ges.pos.x < self.lx then return true end
+    local d = (ges.distance or 0) / self.t.ppm
+    local dir = ges.direction or ""
+    local dx = dir:find("west") and d or dir:find("east") and -d or 0
+    local dy = dir:find("north") and d or dir:find("south") and -d or 0
+    if #dir > 5 then dx, dy = dx * 0.7071, dy * 0.7071 end
+    self.t.ox, self.t.oy = self.t.ox + dx, self.t.oy + dy
+    self:movido()
+    return true
+end
+
+function Lienzo:onAbre() self:acercar(1) return true end
+function Lienzo:onPellizca() self:acercar(-1) return true end
+
+function Lienzo:poner_zoom(z, cx, cy)
+    self.zoom = z
+    self.t.ppm = self.PPM * z
+    self.t.ox, self.t.oy = cx - self.t.w / 2 / self.t.ppm, cy - self.t.h / 2 / self.t.ppm
+    self:movido()
+    self:redibujar()
+end
+
+function Lienzo:acercar(paso)
+    for i, z in ipairs(self.ZOOMS) do
+        if z == self.zoom and self.ZOOMS[i + paso] then
+            return self:poner_zoom(self.ZOOMS[i + paso], self.t:mm(self.t.w / 2, self.t.h / 2))
+        end
+    end
+end
+
+function Lienzo:ver_todo()
+    local x0, y0, x1, y1 = self.doc:limites()
+    if not x0 then return self:poner_zoom(1, self.t.w / 2 / self.PPM - 5, self.t.h / 2 / self.PPM - 5) end
+    local z = self.ZOOMS[1]
+    for _, v in ipairs(self.ZOOMS) do
+        if (x1 - x0 + 4) * self.PPM * v <= self.t.w and (y1 - y0 + 4) * self.PPM * v <= self.t.h then z = v end
+    end
+    self:poner_zoom(z, (x0 + x1) / 2, (y0 + y1) / 2)
+end
+
+------------------------------------------------------------------
+-- Ajustes, dialogos y ficheros
+------------------------------------------------------------------
+function Lienzo:recordar()
+    G_reader_settings:saveSetting(self.AJUSTES, self.op)
+end
+
+function Lienzo:alternar(que)
+    self.op[que] = not self.op[que]
+    self:recordar()
+    if que == "rejilla" then self:repintar() end
+    self:redibujar()
+end
+
+function Lienzo:nombre_de(lista, v)
+    for _, x in ipairs(lista) do if x[1] == v then return x[2] end end
+    return "?"
+end
+
+-- Dialogo con una opcion por fila; `ya` marca la actual
+function Lienzo:opciones(titulo, lista, ya, al_elegir)
+    local d
+    local filas = {}
+    for _, x in ipairs(lista) do
+        filas[#filas + 1] = { { text = (x[1] == ya and "✓ " or "") .. x[2], callback = function()
+            UIManager:close(d)
+            al_elegir(x[1])
+        end } }
+    end
+    d = ButtonDialog:new{ title = titulo, title_align = "center", width_factor = 0.5, buttons = filas }
+    UIManager:show(d)
+end
+
+function Lienzo:pedir_texto(titulo, valor, al_aceptar, vacio)
+    local d
+    d = InputDialog:new{
+        title = titulo, input = valor or "",
+        buttons = { {
+            { text = "Cancelar", id = "close", callback = function() UIManager:close(d) end },
+            { text = "Aceptar", is_enter_default = true, callback = function()
+                local t = d:getInputText():gsub("[%c]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+                UIManager:close(d)
+                if t ~= "" or vacio then al_aceptar(t) end
+            end },
+        } },
+    }
+    UIManager:show(d)
+    d:onShowKeyboard()
+end
+
+function Lienzo:renombrar()
+    self:pedir_texto("Nombre", self.doc.nombre, function(n)
+        self.doc.nombre = n
+        self.doc.cambios = self.doc.cambios + 1
+        self:cambiado()
+        self:redibujar()
+    end)
+end
+
+function Lienzo:cambiar_documento(ruta, nuevo)
+    self:terminar()
+    if not self:guardar() then return end
+    self:cargar(ruta, nuevo)
+    self.info = nil
+    if not ruta then self.doc.cambios = self.doc.cambios + 1 end
+    self:ver_todo()
+end
+
+function Lienzo:abrir_otro()
+    self:guardar()
+    local Menu = require("ui/widget/menu")
+    local m
+    local function filas()
+        local r = {}
+        for _, x in ipairs(F.lista()) do
+            r[#r + 1] = { text = x.nombre, mandatory = os.date("%d/%m/%Y", x.fecha), ruta = x.ruta,
+                          bold = x.ruta == self.ruta }
+        end
+        return r
+    end
+    m = Menu:new{
+        title = self.LISTA .. " · mantén pulsado para borrar", item_table = filas(), covers_fullscreen = true,
+        is_borderless = true, is_popout = false, width = Screen:getWidth(), height = Screen:getHeight(),
+    }
+    m.onMenuSelect = function(_, it)
+        UIManager:close(m)
+        self:cambiar_documento(it.ruta)
+        return true
+    end
+    m.onMenuHold = function(_, it)
+        if it.ruta == self.ruta then
+            UIManager:show(InfoMessage:new{ text = "Este es el que está abierto. Abre otro para poder borrarlo.", timeout = 3 })
+            return true
+        end
+        UIManager:show(ConfirmBox:new{
+            text = ("¿Borrar «%s»? No se puede deshacer."):format(it.text), ok_text = "Borrar",
+            ok_callback = function()
+                os.remove(it.ruta)
+                m:switchItemTable(nil, filas())
+            end })
+        return true
+    end
+    m.close_callback = function() UIManager:close(m) end
+    UIManager:show(m)
+end
+
+------------------------------------------------------------------
+-- Abrir y cerrar
+------------------------------------------------------------------
+function Lienzo:onShow()
+    if not L.conectar(self) then
+        UIManager:nextTick(function()
+            UIManager:show(InfoMessage:new{ text = "Esta versión de KOReader no da acceso al lápiz: puedes ver los dibujos, pero no editarlos." })
+        end)
+    end
+    UIManager:setDirty(self, "full")
+    return true
+end
+
+function Lienzo:onSuspend() self:guardar() end
+function Lienzo:onFlushSettings() self:guardar() end
+
+function Lienzo:onCerrar()
+    self:guardar()
+    UIManager:close(self, "full")
+    return true
+end
+
+function Lienzo:onScreenResize()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self:redibujar(true)
+end
+Lienzo.onSetRotationMode = Lienzo.onScreenResize
+
+function Lienzo:onCloseWidget()
+    if self.cerrada then return end
+    L.soltar()
+    self:terminar(true)
+    self:guardar()
+    self.cerrada = true
+    for _, f in ipairs{ self._refrescar, self._repasar, self._guardar, self._alcanzar, self._reconocer } do UIManager:unschedule(f) end
+    if self.t then self.t:libre() self.previa:libre() end
+end
+
+return Lienzo
+--[[
+El cuaderno en PDF, con los trazos y las plantillas como vectores: se ve
+nitido a cualquier tamano y ocupa poco. Sin KOReader: comprimir se lo da
+quien lo llama (o nil, sin comprimir).
+]]
+
+local app = ...
+local D = app.cargar("documento")
+local PT = app.cargar("plantillas")
+
+local M = {}
+local PT_MM = 72 / 25.4
+local fmt = string.format
+
+-- UTF-8 a la codificacion del PDF; aqui solo hacen falta las letras latinas
+local function latin(s)
+    s = s:gsub("([\194\195])([\128-\191])", function(a, b) return string.char((a:byte() - 192) * 64 + b:byte() - 128) end)
+    return (s:gsub("[\\()]", "\\%0"))
+end
+
+local function gris(c) return fmt("%.3g", c / 255) end
+
+local function plantilla(r, id)
+    for _, q in ipairs(PT.de(id)) do
+        if q[1] == "l" then
+            r[#r + 1] = fmt("%s G %.2f w %.2f %.2f m %.2f %.2f l S", gris(q[7]), q[6], q[2], q[3], q[4], q[5])
+        elseif q[1] == "p" then  -- una raya sin largo, con puntas redondas
+            r[#r + 1] = fmt("%s G %.2f w %.2f %.2f m %.2f %.2f l S", gris(q[5]), 2 * q[4], q[2], q[3], q[2], q[3])
+        elseif q[1] == "t" then
+            r[#r + 1] = fmt("BT %s g /F1 %.2f Tf 1 0 0 -1 %.2f %.2f Tm (%s) Tj ET", gris(q[6]), q[5], q[3], q[4] + q[5], latin(q[2]))
+        end
+    end
+end
+
+-- Cada tramo con su ancho; los seguidos que miden igual van en una sola linea
+local function trazo(r, f)
+    local p, n = f.p, #f.p / 3
+    r[#r + 1] = gris(f.c) .. " G"
+    local function ancho(a, b) return fmt("%.2f", math.max(0.05, f.g * (p[3 * a] + p[3 * b]) / 2)) end
+    if n == 1 then
+        r[#r + 1] = fmt("%s w %.2f %.2f m %.2f %.2f l S", ancho(1, 1), p[1], p[2], p[1], p[2])
+        return
+    end
+    local w
+    for i = 2, n do
+        local v = ancho(i - 1, i)
+        if v ~= w then
+            if w then r[#r + 1] = "S" end
+            r[#r + 1] = fmt("%s w %.2f %.2f m", v, p[3 * i - 5], p[3 * i - 4])
+            w = v
+        end
+        r[#r + 1] = fmt("%.2f %.2f l", p[3 * i - 2], p[3 * i - 1])
+    end
+    r[#r + 1] = "S"
+end
+
+-- `leer(pagina)` da los trazos de cada una
+function M.hacer(doc, leer, comprimir)
+    local s, largo, sitio = {}, 0, {}
+    local function pon(t) s[#s + 1] = t largo = largo + #t end
+    local function objeto(n, t)
+        sitio[n] = largo
+        pon(n .. " 0 obj\n" .. t .. "\nendobj\n")
+    end
+    pon("%PDF-1.4\n%\226\227\207\211\n")
+    local paginas = {}
+    for i in ipairs(doc.paginas) do paginas[i] = (2 * i + 3) .. " 0 R" end
+    objeto(1, "<< /Type /Catalog /Pages 2 0 R >>")
+    objeto(2, fmt("<< /Type /Pages /Count %d /Kids [ %s ] >>", #paginas, table.concat(paginas, " ")))
+    objeto(3, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    objeto(4, "<< /Producer (Engawa Cuaderno) >>")
+    for i, pag in ipairs(doc.paginas) do
+        local r = { fmt("q %.5f 0 0 %.5f 0 %.3f cm 1 J 1 j", PT_MM, -PT_MM, D.ALTO * PT_MM) }
+        plantilla(r, pag.plantilla)
+        for _, f in ipairs(leer(pag)) do trazo(r, f) end
+        r[#r + 1] = "Q"
+        local c = table.concat(r, "\n")
+        local filtro = ""
+        if comprimir then c, filtro = comprimir(c), " /Filter /FlateDecode" end
+        objeto(2 * i + 3, fmt("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.3f %.3f] /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>",
+                              D.ANCHO * PT_MM, D.ALTO * PT_MM, 2 * i + 4))
+        objeto(2 * i + 4, fmt("<< /Length %d%s >>\nstream\n", #c, filtro) .. c .. "\nendstream")
+    end
+    local inicio, total = largo, 2 * #paginas + 5
+    pon(fmt("xref\n0 %d\n0000000000 65535 f \n", total))
+    for n = 1, total - 1 do pon(fmt("%010d 00000 n \n", sitio[n])) end
+    pon(fmt("trailer\n<< /Size %d /Root 1 0 R /Info 4 0 R >>\nstartxref\n%d\n%%%%EOF\n", total, inicio))
+    return table.concat(s)
+end
+
+return M
+--[[
+Lo basico para pintar en un Blitbuffer de 8 bits: el lienzo de la pantalla
+o la imagen que se exporta. `ppm` son pixeles por unidad del documento y
+(ox, oy) la esquina de arriba a la izquierda. Cada app pone sus figuras en
+su pintor.lua.
+]]
+
+local app = ...
+local Blitbuffer = require("ffi/blitbuffer")
+local Font = require("ui/font")
+local Screen = require("device").screen
+local TextWidget = require("ui/widget/textwidget")
+local ffi = require("ffi")
+local N, P = app.nativo, app.piezas
+
+local T = {}
+T.__index = T
+-- Trazos y huecos: discontinua y eje
+T.PATRON = { d = { 3, 1.5 }, x = { 8, 1.5, 1, 1.5 } }
+
+function T.nuevo(w, h, ppm, ox, oy)
+    local bb = Blitbuffer.new(w, h, Blitbuffer.TYPE_BB8)
+    bb:fill(P.BLANCO)
+    return setmetatable({ bb = bb, w = w, h = h, ppm = ppm, ox = ox or 0, oy = oy or 0 }, T)
+end
+
+function T:libre() if self.bb then self.bb:free() self.bb = nil end end
+function T:px(x, y) return (x - self.ox) * self.ppm, (y - self.oy) * self.ppm end
+function T:mm(x, y) return x / self.ppm + self.ox, y / self.ppm + self.oy end
+
+-- Zona en pixeles { x0, y0, x1, y1 } que ocupa una caja en mm
+function T:zona(x0, y0, x1, y1)
+    local a, b = self:px(x0, y0)
+    local c, d = self:px(x1, y1)
+    return { math.max(0, math.floor(a) - 2), math.max(0, math.floor(b) - 2),
+             math.min(self.w, math.ceil(c) + 3), math.min(self.h, math.ceil(d) + 3) }
+end
+
+local cabe, buf = 0, nil
+local function memoria(n)
+    if n > cabe then
+        cabe = math.max(n, 2 * cabe, 256)
+        buf = ffi.new("double[?]", 3 * cabe)
+    end
+    return buf
+end
+
+-- pts = { x, y, x, y, ... } en mm, todo con el mismo grosor
+function T:linea(pts, g, estilo, gris, z)
+    local r = math.max(0.75, g * self.ppm / 2)
+    local patron = self.PATRON[estilo]
+    if not patron then
+        local n = #pts / 2
+        local b = memoria(n)
+        for i = 0, n - 1 do
+            b[3 * i], b[3 * i + 1] = self:px(pts[2 * i + 1], pts[2 * i + 2])
+            b[3 * i + 2] = r
+        end
+        return N.trazo(self.bb, b, n, gris, z[1], z[2], z[3], z[4])
+    end
+    -- A trozos: el patron sigue de un tramo al siguiente
+    local k, queda = 1, patron[1]
+    for i = 1, #pts - 3, 2 do
+        local xa, ya, xb, yb = pts[i], pts[i + 1], pts[i + 2], pts[i + 3]
+        local l = math.sqrt((xb - xa) ^ 2 + (yb - ya) ^ 2)
+        local s = 0
+        while s < l do
+            local paso = math.min(queda, l - s)
+            if k % 2 == 1 then
+                local b = memoria(2)
+                b[0], b[1] = self:px(xa + (xb - xa) * s / l, ya + (yb - ya) * s / l)
+                b[3], b[4] = self:px(xa + (xb - xa) * (s + paso) / l, ya + (yb - ya) * (s + paso) / l)
+                b[2], b[5] = r, r
+                N.trazo(self.bb, b, 2, gris, z[1], z[2], z[3], z[4])
+            end
+            s, queda = s + paso, queda - paso
+            if queda <= 1e-9 then
+                k = k % #patron + 1
+                queda = patron[k]
+            end
+        end
+    end
+end
+
+-- Tramos i..j de un trazo a mano (en muestras)
+function T:mano(f, i, j, z)
+    local n = j - i + 1
+    local b = memoria(n)
+    for k = 0, n - 1 do
+        local q = 3 * (i + k - 1)
+        b[3 * k], b[3 * k + 1] = self:px(f.p[q + 1], f.p[q + 2])
+        b[3 * k + 2] = math.max(0.75, f.g * f.p[q + 3] * self.ppm / 2)
+    end
+    N.trazo(self.bb, b, n, f.c, z[1], z[2], z[3], z[4])
+end
+
+local escala_letra
+function T.tam_letra(h, ppm)
+    escala_letra = escala_letra or Screen:scaleBySize(1000) / 1000
+    return math.max(4, math.floor(h * ppm / escala_letra + 0.5))
+end
+
+function T.texto(s, h, ppm, gris, letra, ancho)
+    return TextWidget:new{ text = s, face = P.cara(letra or P.LETRA, T.tam_letra(h, ppm)), padding = 0, max_width = ancho,
+                           fgcolor = Blitbuffer.Color8(gris or 0) }
+end
+
+function T:poner(tw, x, y)
+    local s = tw:getSize()
+    x, y = math.floor(x), math.floor(y)
+    if x < self.w and y < self.h and x + s.w > 0 and y + s.h > 0 then tw:paintTo(self.bb, x, y) end
+end
+
+return T
+--[[
+Pinta una pagina del cuaderno, en milimetros, sobre pincel.lua. El papel va
+en una imagen aparte (`fondo`), que solo se rehace al cambiar de plantilla,
+de zoom o de sitio: borrar un trazo es copiar un trozo y repasar los vecinos.
+]]
+
+local app = ...
+local D = app.cargar("documento")
+local PL = app.cargar("plumas")
+local PT = app.cargar("plantillas")
+local Pincel = app.cargar("pincel")
+local Blitbuffer = require("ffi/blitbuffer")
+local ffi = require("ffi")
+local P = app.piezas
+local floor, ceil, min, max, sqrt = math.floor, math.ceil, math.min, math.max, math.sqrt
+
+local T = setmetatable({}, { __index = Pincel })
+T.__index = T
+
+function T.nuevo(...) return setmetatable(Pincel.nuevo(...), T) end
+
+function T:libre()
+    if self.fondo then self.fondo:free() self.fondo = nil end
+    Pincel.libre(self)
+end
+
+-- La parte de `z` que cae dentro del papel
+function T:papel(z)
+    local a, b = self:px(0, 0)
+    local c, d = self:px(D.ANCHO, D.ALTO)
+    return { max(z[1], floor(a + 0.5)), max(z[2], floor(b + 0.5)), min(z[3], floor(c + 0.5)), min(z[4], floor(d + 0.5)) }
+end
+
+------------------------------------------------------------------
+-- Papel
+------------------------------------------------------------------
+function T:plantilla(id)
+    local bb = self.bb
+    local todo = { 0, 0, self.w, self.h }
+    local z = self:papel(todo)
+    bb:fill(P.GRIS_FONDO)
+    if z[3] <= z[1] or z[4] <= z[2] then return end
+    bb:paintRect(z[1], z[2], z[3] - z[1], z[4] - z[2], P.BLANCO)
+    local function rect(x, y, w, h, c)
+        local a, b, e, f = max(x, z[1]), max(y, z[2]), min(x + w, z[3]), min(y + h, z[4])
+        if e > a and f > b then bb:paintRect(a, b, e - a, f - b, Blitbuffer.Color8(c)) end
+    end
+    for _, q in ipairs(PT.de(id)) do
+        if q[1] == "l" and (q[2] == q[4] or q[3] == q[5]) then
+            -- Rectas en pixeles enteros: todas las rayas salen igual de gruesas
+            local x, y = self:px(q[2], q[3])
+            local x1, y1 = self:px(q[4], q[5])
+            local g = max(1, floor(q[6] * self.ppm + 0.5))
+            x, y = floor(x + 0.5), floor(y + 0.5)
+            if q[3] == q[5] then rect(x, y, floor(x1 + 0.5) - x, g, q[7]) else rect(x, y, g, floor(y1 + 0.5) - y, q[7]) end
+        elseif q[1] == "l" then
+            self:linea({ q[2], q[3], q[4], q[5] }, q[6], "c", q[7], z)
+        elseif q[1] == "p" then
+            local x, y = self:px(q[2], q[3])
+            local l = max(1, floor(2 * q[4] * self.ppm + 0.5))
+            rect(floor(x - l / 2 + 0.5), floor(y - l / 2 + 0.5), l, l, q[5])
+        elseif q[1] == "t" then
+            local tw = Pincel.texto(q[2], q[5], self.ppm, q[6])
+            self:poner(tw, self:px(q[3], q[4]))
+            tw:free()
+        end
+    end
+end
+
+-- Deja el papel listo en self.fondo
+function T:preparar(id)
+    local clave = table.concat({ id, self.ox, self.oy, self.ppm }, "|")
+    if self.fondo and self.clave == clave then return end
+    self:plantilla(id)
+    self.fondo = self.fondo or Blitbuffer.new(self.w, self.h, Blitbuffer.TYPE_BB8)
+    self.fondo:blitFrom(self.bb, 0, 0, 0, 0, self.w, self.h)
+    self.clave = clave
+end
+
+------------------------------------------------------------------
+-- Lapiz: el grafito solo se agarra al grano del papel, que es fijo
+------------------------------------------------------------------
+local GRANO = 128
+local grano = ffi.new("double[?]", GRANO * GRANO)
+do
+    local s = 20261228
+    for i = 0, GRANO * GRANO - 1 do
+        s = (s * 1103515245 + 12345) % 2147483648
+        grano[i] = floor(s / 65536) / 32768
+    end
+end
+
+local function tramo(d, salto, xa, ya, ka, ra, xb, yb, kb, rb, gris, z, gx, gy)
+    local dx, dy = xb - xa, yb - ya
+    local l2 = dx * dx + dy * dy
+    local r = max(ra, rb)
+    for y = max(z[2], floor(min(ya, yb) - r)), min(z[4] - 1, ceil(max(ya, yb) + r)) do
+        local f, g = d + y * salto, (y + gy) % GRANO * GRANO
+        for x = max(z[1], floor(min(xa, xb) - r)), min(z[3] - 1, ceil(max(xa, xb) + r)) do
+            local px, py = x + 0.5 - xa, y + 0.5 - ya
+            local s = l2 > 0 and max(0, min(1, (px * dx + py * dy) / l2)) or 0
+            local e = (px - s * dx) ^ 2 + (py - s * dy) ^ 2
+            local rs = ra + (rb - ra) * s
+            local q = e / (rs * rs)
+            if q <= 1 and f[x] > gris
+               and grano[g + (x + gx) % GRANO] < PL.cubre(ka + (kb - ka) * s) * (1 - 0.4 * q) then f[x] = gris end
+        end
+    end
+end
+
+-- Tramos i..j de un trazo (en muestras), dentro del papel
+function T:mano(f, i, j, z)
+    z = self:papel(z)
+    if z[3] <= z[1] or z[4] <= z[2] then return end
+    if f.t ~= "lapiz" then return Pincel.mano(self, f, i, j, z) end
+    local d, salto = ffi.cast("uint8_t*", self.bb.data), tonumber(self.bb.stride)
+    local gx, gy = floor(self.ox * self.ppm + 0.5), floor(self.oy * self.ppm + 0.5)
+    local function punto(n)
+        local x, y = self:px(f.p[3 * n - 2], f.p[3 * n - 1])
+        local k = f.p[3 * n]
+        return x, y, k, max(0.9, f.g * k * self.ppm / 2)
+    end
+    local xa, ya, ka, ra = punto(i)
+    if i == j then return tramo(d, salto, xa, ya, ka, ra, xa, ya, ka, ra, f.c, z, gx, gy) end
+    for n = i + 1, j do
+        local xb, yb, kb, rb = punto(n)
+        tramo(d, salto, xa, ya, ka, ra, xb, yb, kb, rb, f.c, z, gx, gy)
+        xa, ya, ka, ra = xb, yb, kb, rb
+    end
+end
+
+------------------------------------------------------------------
+-- La pagina abierta de `doc`, o la zona z
+------------------------------------------------------------------
+function T:pintar(doc, z)
+    z = z or { 0, 0, self.w, self.h }
+    if z[3] <= z[1] or z[4] <= z[2] then return z end
+    self:preparar(doc:pagina().plantilla)
+    self.bb:blitFrom(self.fondo, z[1], z[2], z[1], z[2], z[3] - z[1], z[4] - z[2])
+    for _, f in ipairs(doc.hoja.trazos) do
+        local q = self:zona(D.caja(f))
+        if q[1] < z[3] and q[3] > z[1] and q[2] < z[4] and q[4] > z[2] then self:mano(f, 1, #f.p / 3, z) end
+    end
+    return z
+end
+
+return T
+--[[
+Las plantillas del papel, en milimetros. Cada una da una lista de:
+  { "l", x1, y1, x2, y2, grosor, gris }   raya
+  { "p", x, y, radio, gris }              punto
+  { "t", texto, x, y, alto, gris }        rotulo (x, y: esquina de arriba)
+La pantalla (pintor.lua) y el PDF (pdf.lua) pintan esa misma lista.
+]]
+
+local app = ...
+local D = app.cargar("documento")
+local W, H = D.ANCHO, D.ALTO
+local FINA, RAYA, FUERTE, ROTULO = 0xBB, 0x99, 0x55, 0x55
+local M = 9  -- margen
+
+local PT = {}
+
+local function horizontales(r, y0, y1, paso, x0, x1, g, c)
+    for i = 0, math.floor((y1 - y0) / paso + 1e-6) do r[#r + 1] = { "l", x0, y0 + i * paso, x1, y0 + i * paso, g or 0.15, c or RAYA } end
+end
+local function raya(r, x1, y1, x2, y2, g, c) r[#r + 1] = { "l", x1, y1, x2, y2, g or 0.3, c or FUERTE } end
+local function caja(r, x, y, w, h, g, c)
+    raya(r, x, y, x + w, y, g, c) raya(r, x, y + h, x + w, y + h, g, c)
+    raya(r, x, y, x, y + h, g, c) raya(r, x + w, y, x + w, y + h, g, c)
+end
+local function rotulo(r, s, x, y, h) r[#r + 1] = { "t", s, x, y, h or 3.2, ROTULO } end
+
+local HACER = {}
+function HACER.blanco() end
+function HACER.rayas(r) horizontales(r, 20, H - 6, 8, 0, W) end
+function HACER.fina(r)
+    horizontales(r, 18, H - 5, 6, 0, W)
+    raya(r, 22, 0, 22, H, 0.2, RAYA)
+end
+function HACER.cuadros(r)
+    horizontales(r, 5.25, H - 1, 5, 0, W, 0.12, FINA)
+    for i = 0, 30 do r[#r + 1] = { "l", 3.75 + i * 5, 0, 3.75 + i * 5, H, 0.12, FINA } end
+end
+function HACER.puntos(r)
+    for j = 0, 35 do
+        for i = 0, 30 do r[#r + 1] = { "p", 3.75 + i * 5, 5.25 + j * 5, 0.2, 0x77 } end
+    end
+end
+function HACER.cornell(r)
+    rotulo(r, "Tema", M, 5) rotulo(r, "Fecha", W - 42, 5)
+    raya(r, 0, 17, W, 17) raya(r, 46, 17, 46, H - 38) raya(r, 0, H - 38, W, H - 38)
+    rotulo(r, "Ideas", M, 19.5) rotulo(r, "Notas", 49, 19.5) rotulo(r, "Resumen", M, H - 35.5)
+    horizontales(r, 33, H - 42, 7.5, 46, W)
+    horizontales(r, H - 22, H - 6, 7.5, M, W - M)
+end
+function HACER.tareas(r)
+    rotulo(r, "Tareas", M, 5, 5) rotulo(r, "Fecha", W - 42, 6)
+    raya(r, M, 17, W - M, 17)
+    for i = 0, 15 do
+        local y = 28 + i * 10
+        if y > H - 5 then break end
+        caja(r, M, y - 6.5, 5, 5, 0.25)
+        raya(r, M + 9, y, W - M, y, 0.15, RAYA)
+    end
+end
+function HACER.dia(r)
+    rotulo(r, "Fecha", M, 6) raya(r, 0, 16, W, 16)
+    local n, paso = 16, (H - 20) / 16
+    for i = 0, n - 1 do
+        local y = 18 + i * paso
+        rotulo(r, ("%02d:00"):format(7 + i), 4, y + 1, 2.8)
+        raya(r, 18, y + paso, 96, y + paso, 0.15, RAYA)
+    end
+    raya(r, 18, 16, 18, H, 0.2, RAYA) raya(r, 96, 16, 96, H)
+    rotulo(r, "Prioridades", 100, 19)
+    horizontales(r, 34, 60, 8.5, 100, W - 5)
+    raya(r, 96, 66, W, 66) rotulo(r, "Notas", 100, 69)
+end
+function HACER.semana(r)
+    local dias = { "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo", "Notas" }
+    rotulo(r, "Semana del", M, 5) raya(r, 0, 14, W, 14)
+    local alto = (H - 14) / 4
+    for i, d in ipairs(dias) do
+        local c, f = (i - 1) % 2, math.floor((i - 1) / 2)
+        rotulo(r, d, c * W / 2 + 4, 14 + f * alto + 2.5)
+        if f > 0 and c == 0 then raya(r, 0, 14 + f * alto, W, 14 + f * alto) end
+    end
+    raya(r, W / 2, 14, W / 2, H)
+end
+function HACER.vinetas(r)
+    local ancho, alto = (W - 2 * M - 7) / 2, 38
+    for f = 0, 2 do
+        for c = 0, 1 do
+            local x, y = M + c * (ancho + 7), 8 + f * 59
+            caja(r, x, y, ancho, alto, 0.35)
+            horizontales(r, y + alto + 7, y + alto + 14, 7, x, x + ancho)
+        end
+    end
+end
+function HACER.pentagrama(r)
+    for i = 0, 8 do horizontales(r, 14 + i * 19, 14 + i * 19 + 8, 2, M, W - M, 0.18, 0x66) end
+end
+function HACER.caligrafia(r)
+    for i = 0, 8 do
+        local y = 12 + i * 19
+        raya(r, 0, y, W, y, 0.12, FINA)              -- ascendentes
+        raya(r, 0, y + 5, W, y + 5, 0.15, RAYA)      -- ojo
+        raya(r, 0, y + 10, W, y + 10, 0.3, FUERTE)   -- linea base
+        raya(r, 0, y + 15, W, y + 15, 0.12, FINA)    -- descendentes
+        for x = 4, W, 15 do if x + 6 < W then raya(r, x, y + 15, x + 5.46, y, 0.12, FINA) end end  -- 70 grados
+    end
+end
+
+PT.LISTA = {
+    { "blanco", "En blanco" }, { "rayas", "Rayas" }, { "fina", "Rayas con margen" }, { "cuadros", "Cuadrícula" },
+    { "puntos", "Puntos" }, { "cornell", "Cornell" }, { "tareas", "Tareas" }, { "dia", "Agenda del día" },
+    { "semana", "Semana" }, { "vinetas", "Viñetas" }, { "pentagrama", "Pentagrama" }, { "caligrafia", "Caligrafía" },
+}
+PT.NOMBRE = {}
+for _, x in ipairs(PT.LISTA) do PT.NOMBRE[x[1]] = x[2] end
+
+local hechas = {}
+function PT.de(id)
+    if not HACER[id] then id = "blanco" end  -- de una version mas nueva
+    if not hechas[id] then
+        local r = {}
+        HACER[id](r)
+        hechas[id] = r
+    end
+    return hechas[id]
+end
+
+return PT
+--[[
+Como escribe cada pluma: cuanto se ensancha el trazo en cada muestra, segun
+la presion (0.45 a 1.4, de lapiz.lua) y, en la pluma, la direccion.
+]]
+
+local PL = {}
+
+PL.ORDEN = { "boli", "lapiz", "pluma" }
+PL.NOMBRE = { boli = "Bolígrafo", lapiz = "Lápiz", pluma = "Pluma" }
+PL.GROSORES = {  -- mm
+    boli = { 0.25, 0.35, 0.5, 0.7, 1 },
+    lapiz = { 0.4, 0.6, 0.9, 1.5, 2.5 },
+    pluma = { 0.4, 0.6, 0.8, 1.1, 1.6 },
+}
+PL.TONOS = { boli = { 0, 0x55, 0x99 }, lapiz = { 0x33, 0x55, 0x77 }, pluma = { 0, 0x55, 0x99 } }
+
+-- Plumilla plana a 40 grados: fina a lo largo de su filo, gruesa de traves
+local NX, NY = math.cos(math.rad(40)), -math.sin(math.rad(40))
+
+-- (dx, dy): lo que se ha movido desde la muestra anterior; `antes`, su k
+function PL.k(pluma, fuerza, dx, dy, antes)
+    if pluma == "boli" then return 0.85 + 0.15 * fuerza end
+    if pluma == "lapiz" then return 0.5 + 0.5 * fuerza end
+    local l = math.sqrt(dx * dx + dy * dy)
+    local traves = l > 0 and math.abs(dx * NY - dy * NX) / l or 0.4
+    local k = (0.3 + 0.9 * traves) * (0.55 + 0.45 * fuerza)
+    -- Suavizado: la tinta no cambia de ancho de golpe
+    return math.min(1.5, antes and antes + (k - antes) * math.min(1, 0.25 + l * 0.4) or k)
+end
+
+-- Parte del papel que cubre el lapiz (0 a 1): apretar oscurece
+function PL.cubre(k) return math.max(0.3, math.min(0.95, 0.3 + (k - 0.72) * 1.35)) end
+
+return PL
+--[[
+Elegir plantilla: todas en miniatura, a pantalla completa.
+]]
+
+local app = ...
+local D = app.cargar("documento")
+local PT = app.cargar("plantillas")
+local T = app.cargar("pintor")
+
+local CenterContainer = require("ui/widget/container/centercontainer")
+local Device = require("device")
+local FrameContainer = require("ui/widget/container/framecontainer")
+local Geom = require("ui/geometry")
+local HorizontalGroup = require("ui/widget/horizontalgroup")
+local HorizontalSpan = require("ui/widget/horizontalspan")
+local InputContainer = require("ui/widget/container/inputcontainer")
+local TextWidget = require("ui/widget/textwidget")
+local UIManager = require("ui/uimanager")
+local VerticalGroup = require("ui/widget/verticalgroup")
+local VerticalSpan = require("ui/widget/verticalspan")
+local Widget = require("ui/widget/widget")
+local P = app.piezas
+local Screen = Device.screen
+local S = P.S
+
+local Mini = Widget:extend{ t = nil }
+function Mini:getSize() return Geom:new{ w = self.t.w, h = self.t.h } end
+function Mini:paintTo(bb, x, y) if self.t.bb then bb:blitFrom(self.t.bb, x, y, 0, 0, self.t.w, self.t.h) end end
+
+local Selector = InputContainer:extend{
+    name = "engawa_cuaderno_plantillas", covers_fullscreen = true,
+    titulo = "Plantilla", actual = nil, al_elegir = nil,
+}
+
+function Selector:init()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.key_events = { Cerrar = { { Device.input.group.Back } } }
+    self:construir()
+end
+
+function Selector:soltar()
+    for _, t in ipairs(self.minis or {}) do t:libre() end
+    self.minis = {}
+end
+
+function Selector:construir()
+    self:soltar()
+    local W, H, margen = self.dimen.w, self.dimen.h, S(24)
+    local ancho = W - 2 * margen
+    local cols = W > H and 6 or 4
+    local filas = math.ceil(#PT.LISTA / cols)
+    local casilla, pie = math.floor(ancho / cols), S(34)
+    local alto = math.floor((H - S(82)) / filas) - pie
+    local ppm = math.min((casilla - S(16)) / D.ANCHO, (alto - S(8)) / D.ALTO)
+    local w, h = math.floor(D.ANCHO * ppm), math.floor(D.ALTO * ppm)
+    local g = VerticalGroup:new{ align = "left", VerticalSpan:new{ width = S(10) },
+        P.cabecera(self.titulo, ancho, function() self:onCerrar() end, HorizontalSpan:new{ width = 0 }),
+        VerticalSpan:new{ width = S(18) } }
+    for f = 0, filas - 1 do
+        local fila = HorizontalGroup:new{ align = "top" }
+        for c = 1, cols do
+            local x = PT.LISTA[f * cols + c]
+            if not x then break end
+            local t = T.nuevo(w, h, ppm)
+            t:plantilla(x[1])
+            self.minis[#self.minis + 1] = t
+            local esta = x[1] == self.actual
+            table.insert(fila, P.Toque:new{
+                ancho = casilla, alto = h + pie + S(14), al_tocar = function() self:elegir(x[1]) end,
+                VerticalGroup:new{
+                    align = "center",
+                    CenterContainer:new{ dimen = Geom:new{ w = casilla, h = h }, P.Toque:new{
+                        ancho = w, alto = h, radio = S(6), contorno = true, al_tocar = function() self:elegir(x[1]) end,
+                        grosor_contorno = esta and S(3) or P.BORDE_PORTADA, Mini:new{ t = t } } },
+                    VerticalSpan:new{ width = S(6) },
+                    TextWidget:new{ text = x[2], face = P.cara(esta and P.LETRA_NEGRITA or P.LETRA, 15), padding = 0, max_width = casilla - S(6) },
+                },
+            })
+        end
+        table.insert(g, fila)
+    end
+    self[1] = FrameContainer:new{
+        bordersize = 0, padding = 0, margin = 0, background = P.BLANCO, width = W, height = H,
+        HorizontalGroup:new{ align = "top", HorizontalSpan:new{ width = margen }, g },
+    }
+end
+
+function Selector:elegir(id)
+    self:onCerrar()
+    self.al_elegir(id)
+end
+
+function Selector:onShow() UIManager:setDirty(self, "ui") return true end
+function Selector:onCerrar() UIManager:close(self, "ui") return true end
+function Selector:onCloseWidget() self:soltar() end
+function Selector:onScreenResize()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    if self[1] then self[1]:free() end
+    self:construir()
+    UIManager:setDirty(self, "ui")
+end
+Selector.onSetRotationMode = Selector.onScreenResize
+
+return Selector
+--[[
+Pantalla de Cuaderno:
+
+    ┌ ‹ Clase de japonés           ↶ ↷  papel ⋮ (A Drive) ┐
+    │ (✒)(✎)(🖋)(goma)   • • ● ● ●   ● ● ●     ‹ 3 de 12 › │
+    ├─────────────────────────────────────────────────────┤
+    │                       pagina                        │
+    └─────────────────────────────────────────────────────┘
+
+El lapiz escribe; el dedo pasa de pagina (o mueve la hoja, si no cabe). El
+lienzo, los dedos y el refresco estan en lienzo.lua.
+]]
+
+local app = ...
+local D = app.cargar("documento")
+local Dr = app.cargar("drive")
+local F = app.cargar("archivo")
+local L = app.cargar("lapiz")
+local Lienzo = app.cargar("lienzo")
+local PL = app.cargar("plumas")
+local PT = app.cargar("plantillas")
+local T = app.cargar("pintor")
+
+local ButtonDialog = require("ui/widget/buttondialog")
+local CenterContainer = require("ui/widget/container/centercontainer")
+local ConfirmBox = require("ui/widget/confirmbox")
+local FrameContainer = require("ui/widget/container/framecontainer")
+local Geom = require("ui/geometry")
+local HorizontalGroup = require("ui/widget/horizontalgroup")
+local HorizontalSpan = require("ui/widget/horizontalspan")
+local InfoMessage = require("ui/widget/infomessage")
+local LeftContainer = require("ui/widget/container/leftcontainer")
+local LineWidget = require("ui/widget/linewidget")
+local Screen = require("device").screen
+local UIManager = require("ui/uimanager")
+local VerticalGroup = require("ui/widget/verticalgroup")
+local Widget = require("ui/widget/widget")
+local Blitbuffer = require("ffi/blitbuffer")
+local logger = require("logger")
+local P = app.piezas
+local S = P.S
+
+local Vista = Lienzo:extend{
+    name = "engawa_cuaderno",
+    NOMBRE = { boli = PL.NOMBRE.boli, lapiz = PL.NOMBRE.lapiz, pluma = PL.NOMBRE.pluma, goma = "Goma" },
+    INICIAL = "boli", LISTA = "Cuadernos",
+    T = T, AJUSTES = "engawa_app_cuaderno",
+    ZOOMS = { 1, 1.5, 2, 3 },  -- 1 es la pagina a lo ancho de la pantalla
+    alto_estado = 0, lado = 0,
+    drive = Dr,
+}
+
+local function decir(t, tiempo) UIManager:show(InfoMessage:new{ text = t, timeout = tiempo }) end
+
+-- Un nombre que no tenga otro cuaderno: en PDF se pisarian
+local function nombre_libre(n, ruta)
+    local usados = {}
+    for _, x in ipairs(F.lista()) do if x.ruta ~= ruta then usados[F.nombre_fichero(x.nombre):lower()] = true end end
+    local r, i = n, 2
+    while usados[F.nombre_fichero(r):lower()] do r, i = n .. " (" .. i .. ")", i + 1 end
+    return r
+end
+
+function Vista:documento_nuevo(plantilla)
+    return D.nuevo(nombre_libre("Cuaderno " .. os.date("%d-%m")), plantilla)
+end
+
+function Vista:leer_opciones()
+    local a = G_reader_settings:readSetting(self.AJUSTES) or {}
+    self.op = { herramienta = self.NOMBRE[a.herramienta] and a.herramienta or self.INICIAL,
+                rapido = a.rapido == true, g = {}, c = {} }
+    for _, p in ipairs(PL.ORDEN) do
+        self.op.g[p] = type(a.g) == "table" and PL.GROSORES[p][a.g[p]] and a.g[p] or 2
+        self.op.c[p] = type(a.c) == "table" and PL.TONOS[p][a.c[p]] and a.c[p] or 1
+    end
+end
+
+------------------------------------------------------------------
+-- Barras
+------------------------------------------------------------------
+-- Un punto de muestra: el grosor o el tono
+local Punto = Widget:extend{ d = 1, c = 0, lado = 1 }
+function Punto:getSize() return Geom:new{ w = self.lado, h = self.lado } end
+function Punto:paintTo(bb, x, y)
+    local q = math.floor((self.lado - self.d) / 2)
+    bb:paintRoundedRect(x + q, y + q, self.d, self.d, Blitbuffer.Color8(self.c), math.floor(self.d / 2))
+end
+
+local function muestra(d, c, elegida, alto, al_tocar)
+    local ancho, lado = S(32), S(28)
+    return P.Toque:new{ ancho = ancho, alto = alto, al_tocar = al_tocar,
+        CenterContainer:new{ dimen = Geom:new{ w = ancho, h = alto },
+            FrameContainer:new{ bordersize = elegida and P.BORDE or 0, padding = 0, margin = 0, radius = lado / 2, background = P.BLANCO,
+                Punto:new{ d = d, c = c, lado = lado - (elegida and 2 * P.BORDE or 0) } } } }
+end
+
+function Vista:barra_arriba(W)
+    local alto, lado = S(48), S(44)
+    local boton, letra = Lienzo.boton, Lienzo.letra
+    local derecha = HorizontalGroup:new{
+        align = "center",
+        boton("deshacer", lado, function() self:historia("deshacer") end),
+        boton("rehacer", lado, function() self:historia("rehacer") end),
+        boton("hoja", lado, function() self:elegir_plantilla() end),
+        boton("menu", lado, function() self:menu() end),
+        HorizontalSpan:new{ width = S(4) },
+        P.pildora(self.envio or "A Drive", function() self:enviar() end, true, S(34), 14),
+        HorizontalSpan:new{ width = S(10) },
+    }
+    local ancho = W - derecha:getSize().w - S(44)
+    return HorizontalGroup:new{
+        align = "center",
+        P.Toque:new{ ancho = S(44), alto = alto, al_tocar = function() self:onCerrar() end,
+            CenterContainer:new{ dimen = Geom:new{ w = S(44), h = alto }, P.icono("chevron.left", S(26)) } },
+        P.Toque:new{ ancho = ancho, alto = alto, al_tocar = function() self:renombrar() end,
+            LeftContainer:new{ dimen = Geom:new{ w = ancho, h = alto },
+                letra(self.doc.nombre, 18, P.LETRA_NEGRITA, ancho - S(8)) } },
+        derecha,
+    }
+end
+
+function Vista:barra_plumas(W)
+    local alto = S(46)
+    local izq = HorizontalGroup:new{ align = "center", HorizontalSpan:new{ width = S(6) } }
+    for _, h in ipairs{ "boli", "lapiz", "pluma", "goma" } do table.insert(izq, self:boton_herramienta(h, S(46), alto)) end
+    local h = self.op.herramienta
+    if h ~= "goma" then
+        table.insert(izq, HorizontalSpan:new{ width = S(10) })
+        for i in ipairs(PL.GROSORES[h]) do
+            table.insert(izq, muestra(S(2 + 3 * i), 0, i == self.op.g[h], alto, function() self:ajustar_pluma("g", i) end))
+        end
+        table.insert(izq, HorizontalSpan:new{ width = S(10) })
+        for i, c in ipairs(PL.TONOS[h]) do
+            table.insert(izq, muestra(S(16), c, i == self.op.c[h], alto, function() self:ajustar_pluma("c", i) end))
+        end
+    end
+    local function flecha(icono, paso)
+        return P.Toque:new{ ancho = S(36), alto = alto, al_tocar = function() self:ir(self.doc.actual + paso) end,
+            CenterContainer:new{ dimen = Geom:new{ w = S(36), h = alto }, P.icono(icono, S(22)) } }
+    end
+    local cuenta = Lienzo.letra(("%d de %d"):format(self.doc.actual, #self.doc.paginas), 15)
+    local ancho = math.max(S(58), cuenta:getSize().w + S(6))
+    local der = HorizontalGroup:new{ align = "center", flecha("chevron.left", -1),
+        P.Toque:new{ ancho = ancho, alto = alto, al_tocar = function() self:ir_a() end,
+            CenterContainer:new{ dimen = Geom:new{ w = ancho, h = alto }, cuenta } },
+        flecha("chevron.right", 1), HorizontalSpan:new{ width = S(4) } }
+    return HorizontalGroup:new{ align = "center", izq,
+        HorizontalSpan:new{ width = math.max(0, W - izq:getSize().w - der:getSize().w) }, der }
+end
+
+function Vista:construir()
+    local W, H, linea = self.dimen.w, self.dimen.h, P.BORDE_PORTADA
+    local function raya() return LineWidget:new{ background = P.NEGRO, dimen = Geom:new{ w = W, h = linea } } end
+    local arriba = VerticalGroup:new{ align = "left", self:barra_arriba(W), self:barra_plumas(W), raya() }
+    self.arriba = arriba:getSize().h
+    self.lx, self.ly = 0, self.arriba
+    local alto = H - self.arriba
+    -- En vertical cabe entera; en horizontal va a lo ancho y se desliza
+    self.PPM = W < H and math.min(W / D.ANCHO, alto / D.ALTO) or W / D.ANCHO
+    self[1] = FrameContainer:new{
+        bordersize = 0, padding = 0, margin = 0, background = P.BLANCO, width = W, height = H,
+        VerticalGroup:new{ align = "left", arriba, self:hueco(W, alto) },
+    }
+end
+
+-- No hay barra de estado
+function Vista:pintar_estado() end
+function Vista:informar() end
+
+function Vista:redibujar(todo)
+    if self.cerrada then return end
+    if self[1] then self[1]:free() end
+    self:construir()
+    UIManager:setDirty(self, "ui", not todo and Geom:new{ x = 0, y = 0, w = self.dimen.w, h = self.arriba } or nil)
+end
+
+------------------------------------------------------------------
+-- La hoja en la pantalla: centrada si cabe y, si no, sin salirse
+------------------------------------------------------------------
+function Vista:encajar()
+    local t = self.t
+    local function uno(o, papel, px)
+        local ve = px / t.ppm
+        o = ve >= papel and (papel - ve) / 2 or math.max(0, math.min(o, papel - ve))
+        return math.floor(o * t.ppm + 0.5) / t.ppm  -- pixel entero: el grano no baila
+    end
+    t.ox, t.oy = uno(t.ox, D.ANCHO, t.w), uno(t.oy, D.ALTO, t.h)
+end
+
+function Vista:pintar_todo()
+    self:encajar()
+    self.t:pintar(self.doc)
+end
+
+function Vista:cabe_a_lo_ancho() return D.ANCHO * self.t.ppm <= self.t.w + 1 end
+function Vista:cabe() return self:cabe_a_lo_ancho() and D.ALTO * self.t.ppm <= self.t.h + 1 end
+
+function Vista:ver_todo()
+    self.t.oy = 0
+    self:poner_zoom(1, D.ANCHO / 2, 0)
+end
+
+function Vista:onArrastra(a, ges)
+    if self:cabe() then return true end
+    return Lienzo.onArrastra(self, a, ges)
+end
+
+function Vista:onDesliza(a, ges)
+    local dir = ges.direction
+    if not self.desliz and self:cabe_a_lo_ancho() and (dir == "west" or dir == "east") then
+        self:ir(self.doc.actual + (dir == "west" and 1 or -1))
+        return true
+    end
+    if self:cabe() then return true end
+    return Lienzo.onDesliza(self, a, ges)
+end
+
+------------------------------------------------------------------
+-- Lapiz
+------------------------------------------------------------------
+local function en_papel(x, y) return x >= 0 and y >= 0 and x <= D.ANCHO and y <= D.ALTO end
+
+function Vista:lapiz_baja(px, py, goma)
+    local x, y = self:mm(px, py)
+    if not en_papel(x, y) then return end
+    local h = goma and "goma" or self.op.herramienta
+    if h == "goma" then
+        self.gesto = { h = h, x = x, y = y, o = { a = "quitar" } }
+        return self:borrar_en(x, y)
+    end
+    self.gesto = { h = h }
+    x, y = D.redondo(x), D.redondo(y)
+    self.fig = { t = h, g = PL.GROSORES[h][self.op.g[h]], c = PL.TONOS[h][self.op.c[h]],
+                 p = { x, y, D.redondo(PL.k(h, L.fuerza(), 0, 0)) } }
+    -- El grano del lapiz sale del tramo entero: el primer punto espera al segundo
+    if h ~= "lapiz" then self:trazar(1) end
+end
+
+function Vista:lapiz_mueve(px, py)
+    local g = self.gesto
+    if not g then return end
+    local x, y = self:mm(px, py)
+    if g.h == "goma" then
+        -- Tambien lo que hay entre las dos muestras
+        local dx, dy = x - g.x, y - g.y
+        local n = math.max(1, math.ceil(math.sqrt(dx * dx + dy * dy) / 1.5))
+        for i = 1, n do self:borrar_en(g.x + dx * i / n, g.y + dy * i / n) end
+        g.x, g.y = x, y
+        return
+    end
+    local p = self.fig.p
+    local n = #p
+    x = D.redondo(math.max(0, math.min(D.ANCHO, x)))
+    y = D.redondo(math.max(0, math.min(D.ALTO, y)))
+    local dx, dy = x - p[n - 2], y - p[n - 1]
+    if dx * dx + dy * dy < 0.01 then return end  -- menos de 0,1 mm no se ve y ocupa
+    p[n + 1], p[n + 2], p[n + 3] = x, y, D.redondo(PL.k(g.h, L.fuerza(), dx, dy, n > 3 and p[n] or nil))
+    self:trazar(#p / 3 - 1)
+end
+
+function Vista:lapiz_sube()
+    local g, f = self.gesto, self.fig
+    self.gesto, self.fig = nil, nil
+    if not g then return end
+    if g.h == "goma" then
+        if #g.o == 0 then return end
+        self.doc:apuntar(g.o)
+    else
+        if f.t == "lapiz" and #f.p == 3 then
+            self.fig = f
+            self:trazar(1)
+            self.fig = nil
+        end
+        self.doc:poner(f)
+        self:refrescar(true)
+    end
+    self:cambiado()
+end
+
+-- Una pantalla nueva o el cierre, con el lapiz apoyado: el trazo se queda
+function Vista:terminar() self:lapiz_sube() end
+
+function Vista:borrar_en(x, y)
+    local f = self.doc:tocar(x, y, S(4) / self.t.ppm)
+    while f do
+        self.doc:quitar(f, self.gesto.o)
+        self:repintar_caja(D.caja(f))
+        f = self.doc:tocar(x, y, S(4) / self.t.ppm)
+    end
+end
+
+function Vista:historia(que)
+    if self.gesto then return end
+    local o = self.doc[que](self.doc)
+    if not o then return end
+    local a, b, c, d = math.huge, math.huge, -math.huge, -math.huge
+    for _, x in ipairs(o) do
+        local x0, y0, x1, y1 = D.caja(x[1])
+        a, b, c, d = math.min(a, x0), math.min(b, y0), math.max(c, x1), math.max(d, y1)
+    end
+    self:repintar_caja(a, b, c, d)
+    self:cambiado()
+end
+
+function Vista:herramienta(h)
+    self.op.herramienta = h
+    self:recordar()
+    self:redibujar()
+end
+
+function Vista:ajustar_pluma(que, i)
+    self.op[que][self.op.herramienta] = i
+    self:recordar()
+    self:redibujar()
+end
+
+------------------------------------------------------------------
+-- Paginas
+------------------------------------------------------------------
+-- Tras cambiar de hoja: arriba del todo y barras al dia
+function Vista:hoja_cambiada()
+    self.t.oy = 0
+    self:cambiado()
+    self:repintar()
+    self:redibujar()
+end
+
+-- Pasar de la ultima, si tiene algo escrito, estrena otra
+function Vista:ir(i)
+    local doc = self.doc
+    if self.gesto or i < 1 or i == doc.actual then return end
+    if i > #doc.paginas then
+        if i > #doc.paginas + 1 or #doc.hoja.trazos == 0 then return end
+        return self:pagina_nueva()
+    end
+    if not self:guardar() then return end
+    local antes = doc.actual
+    doc.actual = i
+    if not F.abrir_hoja(doc, self.ruta) then
+        doc.actual = antes
+        return decir("No se pudo leer esa página.")
+    end
+    doc.cambios = doc.cambios + 1
+    self:hoja_cambiada()
+end
+
+function Vista:pagina_nueva(plantilla)
+    if not self:guardar() then return end
+    self.doc:pagina_nueva(plantilla or self.doc:pagina().plantilla)
+    self:hoja_cambiada()
+end
+
+function Vista:ir_a()
+    if #self.doc.paginas < 2 then return end
+    self:pedir_texto(("Ir a la página (1 a %d)"):format(#self.doc.paginas), "", function(t)
+        local n = tonumber(t)
+        if n and n % 1 == 0 and n <= #self.doc.paginas then self:ir(n) end
+    end)
+end
+
+function Vista:borrar_pagina()
+    UIManager:show(ConfirmBox:new{
+        text = "¿Borrar esta página? No se puede deshacer.", ok_text = "Borrar", cancel_text = "Cancelar",
+        ok_callback = function()
+            self.doc:quitar_pagina()
+            if not F.abrir_hoja(self.doc, self.ruta) then self.doc:abrir_hoja("") end
+            self:hoja_cambiada()
+        end,
+    })
+end
+
+function Vista:elegir_plantilla()
+    UIManager:show(app.cargar("selector"):new{
+        titulo = "Papel de esta página", actual = self.doc:pagina().plantilla,
+        al_elegir = function(id)
+            self.doc:poner_plantilla(id)
+            self.doc.plantilla = id  -- y el de las siguientes
+            self:cambiado()
+            self:repintar()
+        end,
+    })
+end
+
+------------------------------------------------------------------
+-- Cuadernos
+------------------------------------------------------------------
+function Vista:cuaderno_nuevo()
+    UIManager:show(app.cargar("selector"):new{
+        titulo = "Cuaderno nuevo", al_elegir = function(id) self:cambiar_documento(nil, self:documento_nuevo(id)) end,
+    })
+end
+
+function Vista:renombrar()
+    self:pedir_texto("Nombre del cuaderno", self.doc.nombre, function(n)
+        self.doc.nombre = nombre_libre(n, self.ruta)
+        self.doc:tocado()
+        self:cambiado()
+        self:redibujar()
+    end)
+end
+
+function Vista:abrir_otro()
+    self:guardar()
+    local Menu = require("ui/widget/menu")
+    local m
+    local function filas()
+        local r = {}
+        for _, x in ipairs(F.lista()) do
+            r[#r + 1] = { text = x.nombre, ruta = x.ruta, bold = x.ruta == self.ruta,
+                          mandatory = ("%d pág. · %s"):format(x.paginas, os.date("%d/%m/%Y", x.fecha)) }
+        end
+        return r
+    end
+    m = Menu:new{
+        title = "Cuadernos · mantén pulsado para borrar", item_table = filas(), covers_fullscreen = true,
+        is_borderless = true, is_popout = false, width = Screen:getWidth(), height = Screen:getHeight(),
+    }
+    m.onMenuSelect = function(_, it)
+        UIManager:close(m)
+        if it.ruta ~= self.ruta then self:cambiar_documento(it.ruta) end
+        return true
+    end
+    m.onMenuHold = function(_, it)
+        if it.ruta == self.ruta then
+            decir("Este es el que está abierto. Abre otro para poder borrarlo.", 3)
+            return true
+        end
+        UIManager:show(ConfirmBox:new{
+            text = ("¿Borrar «%s» del Kindle? No se puede deshacer. Si ya lo enviaste a Drive, allí se queda."):format(it.text),
+            ok_text = "Borrar", cancel_text = "Cancelar",
+            ok_callback = function()
+                F.borrar(it.ruta)
+                m:switchItemTable(nil, filas())
+            end })
+        return true
+    end
+    m.close_callback = function() UIManager:close(m) end
+    UIManager:show(m)
+end
+
+function Vista:exportar()
+    if not self:guardar() then return end
+    local ok, bien = pcall(F.exportar, self.ruta, self.doc.nombre)
+    if not ok then logger.warn("[cuaderno]", bien) end
+    decir(ok and bien and ("Guardado en la carpeta Cuadernos del Kindle:\n\n%s.pdf"):format(F.nombre_fichero(self.doc.nombre))
+          or "No se pudo guardar el PDF.")
+end
+
+function Vista:menu()
+    local d
+    local function fila(t, fn)
+        return { { text = t, align = "left", callback = function()
+            UIManager:close(d)
+            fn()
+        end } }
+    end
+    d = ButtonDialog:new{ width_factor = 0.6, buttons = {
+        fila("Cuaderno nuevo…", function() self:cuaderno_nuevo() end),
+        fila("Abrir otro cuaderno…", function() self:abrir_otro() end),
+        fila("Cambiar nombre…", function() self:renombrar() end),
+        fila("Añadir una página detrás", function() self:pagina_nueva() end),
+        fila("Vaciar la página", function()
+            self.doc:vaciar()
+            self:cambiado()
+            self:repintar()
+        end),
+        fila("Borrar la página…", function() self:borrar_pagina() end),
+        fila("Ver la página entera", function() self:ver_todo() end),
+        fila((self.op.rapido and "✓ " or "") .. "Respuesta rápida, sin grises al escribir", function() self:alternar("rapido") end),
+        fila("Guardar en PDF en el Kindle", function() self:exportar() end),
+        fila("Google Drive…", function() self:menu_drive() end),
+    } }
+    UIManager:show(d)
+end
+
+------------------------------------------------------------------
+-- Google Drive
+------------------------------------------------------------------
+local FALTAN = [[
+Falta un paso, una sola vez: decirle a Google qué programa es este.
+
+Desde el ordenador, crea las claves en Google Cloud y copia el fichero client_secret….json a esta carpeta del Kindle:
+
+koreader/engawa/datos/cuaderno
+
+Los pasos están en docs/cuaderno-drive.md, en el proyecto.]]
+
+local function con_red(fn) require("ui/network/manager"):runWhenOnline(fn) end
+
+function Vista:menu_drive()
+    local d
+    local function fila(t, fn) return { { text = t, align = "left", callback = function() UIManager:close(d) fn() end } } end
+    local filas = {}
+    if Dr.conectado() then
+        local n = #Dr.pendientes()
+        filas[1] = fila(n > 0 and ("Enviar lo nuevo (%d)"):format(n) or "Todo está enviado", function() self:enviar() end)
+        filas[2] = fila("Volver a enviarlo todo", function() self:enviar(true) end)
+        filas[3] = fila("Desconectar la cuenta…", function()
+            UIManager:show(ConfirmBox:new{
+                text = "¿Desconectar Google Drive? Lo que ya está allí se queda; si vuelves a conectar, se enviará a una carpeta nueva.",
+                ok_text = "Desconectar", cancel_text = "Cancelar",
+                ok_callback = function() con_red(function()
+                    Dr.desconectar(function(err)
+                        decir(err and "Desconectado en el Kindle, pero no se pudo avisar a Google. Quita también el acceso en myaccount.google.com/permissions."
+                              or "Desconectado.")
+                    end)
+                end) end })
+        end)
+    else
+        filas[1] = fila("Conectar con Google Drive…", function() self:enviar() end)
+    end
+    d = ButtonDialog:new{ title = "Google Drive · carpeta «" .. Dr.CARPETA .. "»", title_align = "center", width_factor = 0.7, buttons = filas }
+    UIManager:show(d)
+end
+
+function Vista:conectar()
+    local QR = require("ui/widget/qrwidget")
+    con_red(function()
+        local d, cancelar
+        local espera = InfoMessage:new{ text = "Pidiendo un código a Google…" }
+        UIManager:show(espera)
+        cancelar = Dr.conectar(function(codigo, direccion)
+            UIManager:close(espera)
+            d = ButtonDialog:new{
+                title = ("En el móvil, abre %s y escribe este código:\n\n%s\n\nEsta ventana se cierra sola cuando lo aceptes."):format(
+                    direccion:gsub("^https?://", ""):gsub("^www%.", ""), codigo),
+                title_align = "center", width_factor = 0.7, dismissable = false,
+                buttons = { { { text = "Cancelar", callback = function()
+                    if cancelar then cancelar() end
+                    UIManager:close(d)
+                end } } },
+            }
+            local lado = S(180)
+            d:addWidget(CenterContainer:new{ dimen = Geom:new{ w = d:getAddedWidgetAvailableWidth(), h = lado + S(16) },
+                                             QR:new{ text = direccion, width = lado, height = lado } })
+            UIManager:show(d)
+        end, function(err)
+            UIManager:close(espera)
+            if d then UIManager:close(d) end
+            if err then return decir(err) end
+            if self.cerrada then return end
+            self:enviar()
+        end)
+    end)
+end
+
+function Vista:poner_envio(t)
+    self.envio = t
+    if not self.cerrada then self:redibujar() end
+end
+
+-- Manda todos los cuadernos con algo nuevo (o todos, con `todo`). Se puede
+-- seguir escribiendo mientras: el boton cuenta como va.
+function Vista:enviar(todo)
+    if Dr.ocupado() then return decir("Ya se está enviando. Puedes seguir escribiendo.", 3) end
+    if not self:guardar() then return end
+    if not Dr.claves() then return decir(FALTAN) end
+    if not Dr.conectado() then return self:conectar() end
+    local lista = todo and F.lista() or Dr.pendientes()
+    if #lista == 0 then
+        return decir(#F.lista() == 0 and "Todavía no hay nada escrito." or "Todo está ya en Google Drive.", 3)
+    end
+    con_red(function()
+        if self.cerrada or Dr.ocupado() then return end
+        self:poner_envio("Enviando…")
+        Dr.enviar(lista, function(i, n) self:poner_envio(("Enviando %d de %d"):format(i, n)) end, function(err, n)
+            self:poner_envio(nil)
+            local hechos = n == 1 and "1 cuaderno enviado" or n .. " cuadernos enviados"
+            if err then
+                decir((n > 0 and hechos .. ", pero no todos.\n\n" or "No se ha enviado.\n\n") .. err)
+            else
+                decir(hechos .. " a la carpeta «" .. Dr.CARPETA .. "» de Google Drive.", 4)
+            end
+        end)
+    end)
+end
+
+return Vista
