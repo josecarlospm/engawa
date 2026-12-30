@@ -909,7 +909,7 @@ return Dr
   "id": "cuaderno",
   "nombre": "Cuaderno",
   "resumen": "Escribe a mano con bolígrafo, lápiz o pluma, con plantillas, y envíalo a Google Drive en PDF.",
-  "version": 6,
+  "version": 7,
   "al_conectar": true,
   "engawa_min": 2026122801
 }
@@ -2525,11 +2525,13 @@ local HorizontalSpan = require("ui/widget/horizontalspan")
 local InfoMessage = require("ui/widget/infomessage")
 local LeftContainer = require("ui/widget/container/leftcontainer")
 local LineWidget = require("ui/widget/linewidget")
-local Screen = require("device").screen
+local Device = require("device")
+local Screen = Device.screen
 local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local Widget = require("ui/widget/widget")
 local Blitbuffer = require("ffi/blitbuffer")
+local bit = require("bit")
 local ffi = require("ffi")
 local ffiutil = require("ffi/util")
 local logger = require("logger")
@@ -2693,18 +2695,59 @@ function Vista:construir()
 end
 
 ------------------------------------------------------------------
--- La cortina: la barra sube o baja en unos pocos cuadros sin grises (A2, la
--- onda mas corta del panel), y al final un refresco normal. Lo escrito no se
--- mueve de sitio si puede; si la hoja empezaba bajo la barra, sube con ella.
+-- La cortina: la pantalla ya pintada como queda, descubierta de arriba abajo
+-- (o al reves) en una sola orden. La tinta tarda mas en asentarse que un cuadro
+-- de animacion: repintar la misma zona varias veces va a tirones; un barrido
+-- toca cada punto una vez. Lo escrito no se mueve de sitio si puede; si la hoja
+-- empezaba bajo la barra, sube con ella.
 ------------------------------------------------------------------
-local CUADROS, PAUSA_CUADRO = 6, 70000  -- microsegundos
+local ABAJO, ARRIBA = 0, 1  -- MTK_SWIPE_DOWN y MTK_SWIPE_UP
+local FRANJAS = 12
 
-local function dos_tonos(bb)
-    local p, ancho, salto = ffi.cast("uint8_t*", bb.data), bb:getWidth(), tonumber(bb.stride)
-    for y = 0, bb:getHeight() - 1 do
-        local f = p + y * salto
-        for x = 0, ancho - 1 do f[x] = f[x] < 0xA0 and 0 or 255 end
+local function barrer(w, h, bajar)
+    local datos = Device:canDoSwipeAnimation() and Screen.update_data and Screen.update_data.swipe_data
+    if datos then
+        -- Lo hace el controlador de la pantalla, como al pasar pagina en
+        -- KOReader, que solo sabe pedirlo a izquierda y derecha
+        local dir, giro = bajar and ABAJO or ARRIBA, Screen.cur_rotation_mode or 0
+        if giro == 2 then dir = bit.bxor(dir, 1)
+        elseif giro ~= 0 then dir = bit.bxor(dir, giro == 1 and 3 or 2) end
+        datos.direction = dir
+        Screen:setSwipeAnimations(true)
+        return Screen:refreshPartial(0, 0, w, h)
     end
+    for i = 1, FRANJAS do
+        local n = bajar and i or FRANJAS + 1 - i
+        local y, y1 = math.floor(h * (n - 1) / FRANJAS), math.floor(h * n / FRANJAS)
+        Screen:refreshUI(0, y, w, y1 - y)
+        ffiutil.usleep(15000)
+    end
+end
+
+-- Al cambiar solo el alto se aprovecha lo pintado: repasar todos los trazos de
+-- una pagina llena retrasaria la cortina
+function Vista:hueco(ancho, alto)
+    local v, oy = self.t, self.oy_nueva
+    self.oy_nueva = nil
+    if v and oy and v.w == ancho and v.h ~= alto and v.ppm == self.PPM * self.zoom then
+        local n = self.T.nuevo(ancho, alto, v.ppm, v.ox, oy)
+        self.t = n
+        self:encajar()
+        local baja = math.floor((v.oy - n.oy) * n.ppm + 0.5)  -- lo escrito, en el lienzo nuevo
+        local y0, y1 = math.max(0, baja), math.min(alto, baja + v.h)
+        n:preparar(self.doc:pagina().plantilla, self.doc:pagina().alto)  -- pinta encima de todo
+        if n.ox ~= v.ox or y1 <= y0 then
+            n:pintar(self.doc)
+        else
+            n:pintar(self.doc, { 0, 0, ancho, y0 })
+            n:pintar(self.doc, { 0, y1, ancho, alto })
+            n.bb:blitFrom(v.bb, 0, y0, 0, y0 - baja, ancho, y1 - y0)
+        end
+        v:libre()
+        self.previa:libre()
+        self.previa, self.z_previa = self.T.nuevo(ancho, alto, n.ppm, n.ox, n.oy), nil
+    end
+    return Lienzo.hueco(self, ancho, alto)
 end
 
 function Vista:alternar_barra()
@@ -2712,50 +2755,28 @@ function Vista:alternar_barra()
     local W, H, h = self.dimen.w, self.dimen.h, self.alto_barra
     local bajar, t = self.op.sin_barra, self.t
     local antes = self.ly - t.oy * t.ppm  -- donde esta el borde de arriba de la hoja
-    local hoja = Blitbuffer.new(W, H, Blitbuffer.TYPE_BB8)
-    if bajar then hoja:blitFrom(t.bb, 0, 0, 0, 0, W, H) end
+    self:refrescar(true)
     self.op.sin_barra = not bajar
-    self:recordar()
-    t.oy = ((bajar and h or 0) - antes) / t.ppm
+    self.oy_nueva = ((bajar and h or 0) - antes) / t.ppm
     if self[1] then self[1]:free() end
     self:construir()
     t = self.t
-    local despues = self.ly - t.oy * t.ppm
-    if not bajar then hoja:blitFrom(t.bb, 0, 0, 0, 0, W, H) end
-    local mueve = math.floor(math.abs(despues - antes) + 0.5)
-
-    local barra = Blitbuffer.new(W, h, Blitbuffer.TYPE_BB8)
-    barra:fill(P.BLANCO)
-    ;(self.barra_suelta or self[1][1][1][1]):paintTo(barra, 0, 0)
-    dos_tonos(hoja)
-    dos_tonos(barra)
-    local cuadro = Blitbuffer.new(W, H, Blitbuffer.TYPE_BB8)
+    local mueve = math.abs(self.ly - t.oy * t.ppm - antes) > 0.5
+    self:paintTo(Screen.bb, 0, 0)
     -- Si la hoja no se mueve, solo cambia la franja de la barra
-    local alto = mueve > 0 and H or math.min(H, h + BOTON + S(16))
-    for i = 1, CUADROS do
-        local p = 1 - (1 - i / CUADROS) ^ 2  -- frena al llegar
-        local ve = math.floor(h * (bajar and p or 1 - p) + 0.5)      -- lo que asoma de la barra
-        local baja = math.floor(mueve * (bajar and p or 1 - p) + 0.5)
-        cuadro:fill(P.BLANCO)
-        cuadro:blitFrom(hoja, 0, baja, 0, 0, W, H - baja)
-        if ve > 0 then cuadro:blitFrom(barra, 0, 0, 0, h - ve, W, ve) end
-        self:pintar_boton(cuadro, ve, cuadro, 0, 0, true)
-        Screen.bb:blitFrom(cuadro, 0, 0, 0, 0, W, alto)
-        -- El primero viene de una pantalla con grises, y A2 no los admite
-        if i == 1 then Screen:refreshFast(0, 0, W, alto) else Screen:refreshA2(0, 0, W, alto) end
-        ffiutil.usleep(PAUSA_CUADRO)
+    barrer(W, mueve and H or math.min(H, h + BOTON + S(16)), bajar)
+    if self.por_repasar then
+        self.por_repasar = nil
+        UIManager:setDirty(self, "ui")
     end
-    hoja:free()
-    barra:free()
-    cuadro:free()
-    UIManager:setDirty(self, "ui")
+    self:recordar()
 end
 
 -- Cristal en tinta: lo que hay detras, desenfocado y aclarado, con un contorno
 -- fino y un brillo por dentro. `fuente` es la hoja sin el boton y (fx, fy), su
 -- esquina en `bb`: si se leyera de la pantalla, cada repintado lo aclararia mas.
 local cristal
-function Vista:pintar_boton(bb, y, fuente, fx, fy, sin_grises)
+function Vista:pintar_boton(bb, y, fuente, fx, fy)
     local px, py = self:sitio_boton(y)
     local n, r = BOTON, BOTON / 2
     cristal = cristal or Blitbuffer.new(n, n, Blitbuffer.TYPE_BB8)
@@ -2782,8 +2803,8 @@ function Vista:pintar_boton(bb, y, fuente, fx, fy, sin_grises)
             local d = r - math.sqrt(dx * dx + dy * dy)  -- hacia dentro desde el canto
             local q = p + j * salto + i
             if d >= 0 then
-                if d < borde then q[0] = sin_grises and 0 or 0x8C
-                elseif d < 2.2 * borde or sin_grises then q[0] = 255
+                if d < borde then q[0] = 0x8C
+                elseif d < 2.2 * borde then q[0] = 255
                 -- Mas claro arriba, como si le diera la luz
                 else q[0] = 255 - (255 - q[0]) * (0.38 + 0.22 * (j / n)) - 5 * (j / n) end
             end
