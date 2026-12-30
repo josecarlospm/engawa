@@ -145,7 +145,7 @@ El cuaderno: una lista de paginas, con una sola abierta (`hoja`), y sus
 trazos en milimetros. No sabe nada de pantallas ni de ficheros, y se prueba
 sin KOReader (pruebas/cuaderno.lua).
 
-  paginas = { { id = "1", plantilla = "rayas" }, ... }
+  paginas = { { id = "1", plantilla = "rayas", alto = 210 }, ... }
   hoja    = { trazos = { ... }, hechas, deshechas, sucia }
   trazo   = { t = "boli" | "lapiz" | "pluma", g = grosor en mm, c = gris,
               p = { x, y, k, ... } }   k multiplica el grosor
@@ -158,7 +158,12 @@ guarda la pagina en la que se esta.
 local D = {}
 D.__index = D
 D.tipo = "cuaderno"
-D.ANCHO, D.ALTO = 157.5, 185.5  -- mm: la pantalla del Scribe, sin las barras
+D.ANCHO, D.ALTO = 157.5, 210  -- mm: la pantalla entera del Scribe
+-- Hasta la version 5 la hoja acababa donde la barra la dejaba. Las de entonces
+-- se alargan por abajo, menos las que reparten el alto: ahi se moveria el papel
+-- por debajo de lo escrito.
+local ALTO_ANTIGUO = 185.5
+local REPARTE = { cornell = true, dia = true, semana = true, vinetas = true }
 D.MAX_DESHACER = 200
 
 local floor, min, max, abs = math.floor, math.min, math.max, math.abs
@@ -170,7 +175,7 @@ function D.nuevo(nombre, plantilla)
     plantilla = plantilla or "rayas"
     return setmetatable({
         nombre = nombre or "Cuaderno", plantilla = plantilla, actual = 1, siguiente = 2, rev = 1, cambios = 0,
-        paginas = { { id = "1", plantilla = plantilla } }, borradas = {}, hoja = hoja_nueva(),
+        paginas = { { id = "1", plantilla = plantilla, alto = D.ALTO } }, borradas = {}, hoja = hoja_nueva(),
     }, D)
 end
 
@@ -198,7 +203,10 @@ function D.de_tabla(t)
     for _, p in ipairs(t.paginas) do
         if type(p) == "table" and type(p.id) == "string" and p.id:match("^%d+$") and #p.id < 9 and not vistas[p.id] then
             vistas[p.id] = true
-            d.paginas[#d.paginas + 1] = { id = p.id, plantilla = type(p.plantilla) == "string" and p.plantilla or d.plantilla }
+            local pl = type(p.plantilla) == "string" and p.plantilla or d.plantilla
+            local alto = type(p.alto) == "number" and p.alto >= 50 and p.alto <= 1000 and p.alto
+                or REPARTE[pl] and ALTO_ANTIGUO or D.ALTO
+            d.paginas[#d.paginas + 1] = { id = p.id, plantilla = pl, alto = alto }
             d.siguiente = max(d.siguiente, tonumber(p.id) + 1)
         end
     end
@@ -260,7 +268,7 @@ function D:pagina() return self.paginas[self.actual] end
 
 -- Pagina nueva detras de la actual, y se pasa a ella. Antes hay que guardar.
 function D:pagina_nueva(plantilla)
-    local p = { id = tostring(self.siguiente), plantilla = plantilla or self.plantilla }
+    local p = { id = tostring(self.siguiente), plantilla = plantilla or self.plantilla, alto = D.ALTO }
     self.siguiente = self.siguiente + 1
     self.actual = self.actual + 1
     table.insert(self.paginas, self.actual, p)
@@ -273,7 +281,7 @@ function D:quitar_pagina()
     local p = table.remove(self.paginas, self.actual)
     self.borradas[#self.borradas + 1] = p.id
     if #self.paginas == 0 then
-        self.paginas[1] = { id = tostring(self.siguiente), plantilla = p.plantilla }
+        self.paginas[1] = { id = tostring(self.siguiente), plantilla = p.plantilla, alto = D.ALTO }
         self.siguiente = self.siguiente + 1
     end
     self.actual = min(self.actual, #self.paginas)
@@ -283,13 +291,14 @@ end
 
 function D:poner_plantilla(id)
     if self:pagina().plantilla == id then return end
-    self:pagina().plantilla = id
+    self:pagina().plantilla, self:pagina().alto = id, D.ALTO
     self:tocado()
 end
 
 ------------------------------------------------------------------
--- Trazos, con vuelta atras. Cada paso es { a = "poner" | "quitar",
--- { trazo, sitio }, ... }: una pasada de goma es un solo paso.
+-- Trazos, con vuelta atras. Cada paso dice lo que salio y lo que entro, con su
+-- sitio en la lista de antes y en la de despues: { quita = { { trazo, sitio },
+-- ... }, pone = { ... } }, de menor a mayor. Una pasada de goma es un solo paso.
 ------------------------------------------------------------------
 function D.caja(f)
     if not f.x0 then
@@ -303,16 +312,12 @@ function D.caja(f)
     return f.x0, f.y0, f.x1, f.y1
 end
 
-local function indice(lista, x)
-    for i = #lista, 1, -1 do if lista[i] == x then return i end end
-end
-
-local function hacer(trazos, o, quitar)
-    if quitar then
-        for i = #o, 1, -1 do table.remove(trazos, indice(trazos, o[i][1])) end
-    else
-        for i = 1, #o do table.insert(trazos, min(o[i][2], #trazos + 1), o[i][1]) end
+local function cambiar(trazos, fuera, dentro)
+    for i = #fuera, 1, -1 do
+        assert(trazos[fuera[i][2]] == fuera[i][1], "el historial no cuadra")
+        table.remove(trazos, fuera[i][2])
     end
+    for i = 1, #dentro do table.insert(trazos, dentro[i][2], dentro[i][1]) end
 end
 
 function D:apuntar(o)
@@ -326,54 +331,198 @@ end
 function D:poner(f)
     local t = self.hoja.trazos
     t[#t + 1] = f
-    self:apuntar{ a = "poner", { f, #t } }
-end
-
--- Quita ya el trazo y lo suma al paso `o`, que se apunta al levantar la goma
-function D:quitar(f, o)
-    local i = indice(self.hoja.trazos, f)
-    if not i then return end
-    table.remove(self.hoja.trazos, i)
-    table.insert(o, 1, { f, i })  -- al reves: se vuelven a poner en el orden contrario
+    self:apuntar{ quita = {}, pone = { { f, #t } } }
 end
 
 function D:vaciar()
-    local o = { a = "quitar" }
-    for i, f in ipairs(self.hoja.trazos) do o[i] = { f, i } end
-    if #o == 0 then return end
+    local q = {}
+    for i, f in ipairs(self.hoja.trazos) do q[i] = { f, i } end
+    if #q == 0 then return end
     self.hoja.trazos = {}
-    self:apuntar(o)
+    self:apuntar{ quita = q, pone = {} }
 end
 
-local function mover(d, de, a, al_reves)
-    local o = table.remove(d.hoja[de])
+function D:deshacer()
+    local o = table.remove(self.hoja.hechas)
     if not o then return false end
-    hacer(d.hoja.trazos, o, (o.a == "quitar") ~= al_reves)
-    table.insert(d.hoja[a], o)
-    d.hoja.sucia = true
-    d:tocado()
+    cambiar(self.hoja.trazos, o.pone, o.quita)
+    table.insert(self.hoja.deshechas, o)
+    self.hoja.sucia = true
+    self:tocado()
     return o
 end
-function D:deshacer() return mover(self, "hechas", "deshechas", true) end
-function D:rehacer() return mover(self, "deshechas", "hechas", false) end
 
--- El trazo de encima a menos de `m` mm del punto
-function D:tocar(x, y, m)
-    for i = #self.hoja.trazos, 1, -1 do
-        local f = self.hoja.trazos[i]
-        local x0, y0, x1, y1 = D.caja(f)
-        if x >= x0 - m and x <= x1 + m and y >= y0 - m and y <= y1 + m then
-            local p, lim = f.p, (m + f.g / 2) ^ 2
-            for j = 1, #p, 3 do
-                local ax, ay = p[j], p[j + 1]
-                local bx, by = p[j + 3] or ax, p[j + 4] or ay
-                local dx, dy = bx - ax, by - ay
-                local l = dx * dx + dy * dy
-                local s = l > 0 and max(0, min(1, ((x - ax) * dx + (y - ay) * dy) / l)) or 0
-                if (ax + s * dx - x) ^ 2 + (ay + s * dy - y) ^ 2 <= lim then return f end
+function D:rehacer()
+    local o = table.remove(self.hoja.deshechas)
+    if not o then return false end
+    cambiar(self.hoja.trazos, o.quita, o.pone)
+    table.insert(self.hoja.hechas, o)
+    self.hoja.sucia = true
+    self:tocado()
+    return o
+end
+
+------------------------------------------------------------------
+-- Goma: quita lo que queda debajo y parte los trazos por ahi. Al pasar de una
+-- muestra a la siguiente barre una capsula (dos circulos y lo que los une).
+------------------------------------------------------------------
+-- Que parte del tramo A-B (de 0 a 1) cae a menos de r del recorrido E-F. La
+-- capsula es convexa: como mucho es un solo intervalo. nil si no la toca.
+local function debajo(ax, ay, bx, by, ex, ey, fx, fy, r)
+    local dx, dy = bx - ax, by - ay
+    local lo, hi = math.huge, -math.huge
+    local a = dx * dx + dy * dy
+    local function circulo(cx, cy)
+        local px, py = ax - cx, ay - cy
+        local k = px * px + py * py - r * r
+        if a == 0 then
+            if k <= 0 then lo, hi = 0, 1 end
+            return
+        end
+        local b = px * dx + py * dy
+        local q = b * b - a * k
+        if q >= 0 then
+            q = math.sqrt(q)
+            lo, hi = min(lo, (-b - q) / a), max(hi, (-b + q) / a)
+        end
+    end
+    circulo(ex, ey)
+    local ux, uy = fx - ex, fy - ey
+    local l = math.sqrt(ux * ux + uy * uy)
+    if l > 0 then
+        circulo(fx, fy)
+        ux, uy = ux / l, uy / l
+        -- El rectangulo del medio, en sus ejes
+        local d0, d1 = 0, 1
+        local function franja(p0, dp, desde, hasta)
+            if dp == 0 then
+                if p0 < desde or p0 > hasta then d1 = -1 end
+                return
+            end
+            local t0, t1 = (desde - p0) / dp, (hasta - p0) / dp
+            if t0 > t1 then t0, t1 = t1, t0 end
+            d0, d1 = max(d0, t0), min(d1, t1)
+        end
+        franja((ax - ex) * ux + (ay - ey) * uy, dx * ux + dy * uy, 0, l)
+        franja((ay - ey) * ux - (ax - ex) * uy, dy * ux - dx * uy, -r, r)
+        if d1 >= d0 then lo, hi = min(lo, d0), max(hi, d1) end
+    end
+    lo, hi = max(lo, 0), min(hi, 1)
+    if hi >= lo then return lo, hi end
+end
+
+local MIGA = 0.15  -- mm: un resto mas corto que esto no se guarda
+
+-- Lo que queda de `f` tras pasar la goma, y la caja de lo cambiado; nil si no
+-- la toca. Se cuenta el grueso del trazo, para que el hueco sea del ancho de
+-- la goma aunque las puntas sean redondas.
+local function partir(f, ex, ey, fx, fy, r)
+    local p, n, trozos, actual = f.p, #f.p / 3, {}, nil
+    local x0, y0, x1, y1
+    local function toca(i)
+        local m = f.g * 0.75
+        local x, y = p[3 * i - 2], p[3 * i - 1]
+        x0, y0 = min(x0 or x, x - m), min(y0 or y, y - m)
+        x1, y1 = max(x1 or x, x + m), max(y1 or y, y + m)
+    end
+    if n == 1 then
+        if not debajo(p[1], p[2], p[1], p[2], ex, ey, fx, fy, r + f.g * p[3] / 2) then return nil end
+        toca(1)
+        return trozos, x0, y0, x1, y1
+    end
+    local function punto(i, t)  -- entre la muestra i y la siguiente
+        local a = 3 * i - 2
+        if t == 0 then return p[a], p[a + 1], p[a + 2] end
+        if t == 1 then return p[a + 3], p[a + 4], p[a + 5] end
+        return D.redondo(p[a] + (p[a + 3] - p[a]) * t), D.redondo(p[a + 1] + (p[a + 4] - p[a + 1]) * t),
+               D.redondo(p[a + 2] + (p[a + 5] - p[a + 2]) * t)
+    end
+    local function anadir(i, t)
+        actual = actual or {}
+        local k = #actual
+        actual[k + 1], actual[k + 2], actual[k + 3] = punto(i, t)
+    end
+    local function cerrar()
+        local q = actual
+        actual = nil
+        if not q then return end
+        local largo = 0
+        for i = 4, #q, 3 do largo = largo + math.sqrt((q[i] - q[i - 3]) ^ 2 + (q[i + 1] - q[i - 2]) ^ 2) end
+        if largo >= MIGA then trozos[#trozos + 1] = { t = f.t, g = f.g, c = f.c, p = q } end
+    end
+    for i = 1, n - 1 do
+        local a = 3 * i - 2
+        local lo, hi = debajo(p[a], p[a + 1], p[a + 3], p[a + 4], ex, ey, fx, fy, r + f.g * max(p[a + 2], p[a + 5]) / 2)
+        if not lo then
+            if not actual then anadir(i, 0) end
+            anadir(i, 1)
+        else
+            toca(i)
+            toca(i + 1)
+            if lo > 0 then
+                if not actual then anadir(i, 0) end
+                anadir(i, lo)
+            end
+            cerrar()
+            if hi < 1 then
+                anadir(i, hi)
+                anadir(i, 1)
             end
         end
     end
+    if not x0 then return nil end
+    cerrar()
+    return trozos, x0, y0, x1, y1
+end
+
+-- Entre empezar_goma y acabar_goma, todas las pasadas son un paso
+function D:empezar_goma()
+    local antes = {}
+    for i, f in ipairs(self.hoja.trazos) do antes[i] = f end
+    self.goma = antes
+end
+
+-- Pasa la goma, de radio r, de un punto a otro. Con `enteros` se va el trazo
+-- que toque. Da la caja de lo que ha cambiado, o nil.
+function D:gomar(ex, ey, fx, fy, r, enteros)
+    local t, nueva = self.hoja.trazos, {}
+    local a, b, c, d
+    for _, f in ipairs(t) do
+        local x0, y0, x1, y1 = D.caja(f)
+        local trozos
+        if min(ex, fx) - r <= x1 and max(ex, fx) + r >= x0 and min(ey, fy) - r <= y1 and max(ey, fy) + r >= y0 then
+            local q0, q1, q2, q3
+            trozos, q0, q1, q2, q3 = partir(f, ex, ey, fx, fy, r)
+            if trozos then
+                if enteros then trozos, q0, q1, q2, q3 = {}, x0, y0, x1, y1 end
+                a, b, c, d = min(a or q0, q0), min(b or q1, q1), max(c or q2, q2), max(d or q3, q3)
+            end
+        end
+        if trozos then
+            for _, k in ipairs(trozos) do nueva[#nueva + 1] = k end
+        else
+            nueva[#nueva + 1] = f
+        end
+    end
+    if not a then return nil end
+    self.hoja.trazos = nueva
+    return a, b, c, d
+end
+
+-- true si se ha borrado algo
+function D:acabar_goma()
+    local antes, ahora = self.goma, self.hoja.trazos
+    self.goma = nil
+    local estaba, sigue, o = {}, {}, { quita = {}, pone = {} }
+    for _, f in ipairs(antes) do estaba[f] = true end
+    for i, f in ipairs(ahora) do
+        sigue[f] = true
+        if not estaba[f] then o.pone[#o.pone + 1] = { f, i } end
+    end
+    for i, f in ipairs(antes) do if not sigue[f] then o.quita[#o.quita + 1] = { f, i } end end
+    if #o.quita == 0 then return false end
+    self:apuntar(o)
+    return true
 end
 
 return D
@@ -760,7 +909,7 @@ return Dr
   "id": "cuaderno",
   "nombre": "Cuaderno",
   "resumen": "Escribe a mano con bolígrafo, lápiz o pluma, con plantillas, y envíalo a Google Drive en PDF.",
-  "version": 5,
+  "version": 6,
   "al_conectar": true,
   "engawa_min": 2026122801
 }
@@ -1738,8 +1887,8 @@ end
 
 local function gris(c) return fmt("%.3g", c / 255) end
 
-local function plantilla(r, id)
-    for _, q in ipairs(PT.de(id)) do
+local function plantilla(r, pag)
+    for _, q in ipairs(PT.de(pag.plantilla, pag.alto)) do
         if q[1] == "l" then
             r[#r + 1] = fmt("%s G %.2f w %.2f %.2f m %.2f %.2f l S", gris(q[7]), q[6], q[2], q[3], q[4], q[5])
         elseif q[1] == "p" then  -- una raya sin largo, con puntas redondas
@@ -1788,15 +1937,15 @@ function M.hacer(doc, leer, comprimir)
     objeto(3, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
     objeto(4, "<< /Producer (Engawa Cuaderno) >>")
     for i, pag in ipairs(doc.paginas) do
-        local r = { fmt("q %.5f 0 0 %.5f 0 %.3f cm 1 J 1 j", PT_MM, -PT_MM, D.ALTO * PT_MM) }
-        plantilla(r, pag.plantilla)
+        local r = { fmt("q %.5f 0 0 %.5f 0 %.3f cm 1 J 1 j", PT_MM, -PT_MM, pag.alto * PT_MM) }
+        plantilla(r, pag)
         for _, f in ipairs(leer(pag)) do trazo(r, f) end
         r[#r + 1] = "Q"
         local c = table.concat(r, "\n")
         local filtro = ""
         if comprimir then c, filtro = comprimir(c), " /Filter /FlateDecode" end
         objeto(2 * i + 3, fmt("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.3f %.3f] /Resources << /Font << /F1 3 0 R >> >> /Contents %d 0 R >>",
-                              D.ANCHO * PT_MM, D.ALTO * PT_MM, 2 * i + 4))
+                              D.ANCHO * PT_MM, pag.alto * PT_MM, 2 * i + 4))
         objeto(2 * i + 4, fmt("<< /Length %d%s >>\nstream\n", #c, filtro) .. c .. "\nendstream")
     end
     local inicio, total = largo, 2 * #paginas + 5
@@ -1950,14 +2099,15 @@ end
 -- La parte de `z` que cae dentro del papel
 function T:papel(z)
     local a, b = self:px(0, 0)
-    local c, d = self:px(D.ANCHO, D.ALTO)
+    local c, d = self:px(D.ANCHO, self.alto or D.ALTO)
     return { max(z[1], floor(a + 0.5)), max(z[2], floor(b + 0.5)), min(z[3], floor(c + 0.5)), min(z[4], floor(d + 0.5)) }
 end
 
 ------------------------------------------------------------------
 -- Papel
 ------------------------------------------------------------------
-function T:plantilla(id)
+function T:plantilla(id, alto)
+    self.alto = alto or D.ALTO
     local bb = self.bb
     local todo = { 0, 0, self.w, self.h }
     local z = self:papel(todo)
@@ -1968,7 +2118,7 @@ function T:plantilla(id)
         local a, b, e, f = max(x, z[1]), max(y, z[2]), min(x + w, z[3]), min(y + h, z[4])
         if e > a and f > b then bb:paintRect(a, b, e - a, f - b, Blitbuffer.Color8(c)) end
     end
-    for _, q in ipairs(PT.de(id)) do
+    for _, q in ipairs(PT.de(id, self.alto)) do
         if q[1] == "l" and (q[2] == q[4] or q[3] == q[5]) then
             -- Rectas en pixeles enteros: todas las rayas salen igual de gruesas
             local x, y = self:px(q[2], q[3])
@@ -1991,10 +2141,10 @@ function T:plantilla(id)
 end
 
 -- Deja el papel listo en self.fondo
-function T:preparar(id)
-    local clave = table.concat({ id, self.ox, self.oy, self.ppm }, "|")
+function T:preparar(id, alto)
+    local clave = table.concat({ id, alto, self.ox, self.oy, self.ppm }, "|")
     if self.fondo and self.clave == clave then return end
-    self:plantilla(id)
+    self:plantilla(id, alto)
     self.fondo = self.fondo or Blitbuffer.new(self.w, self.h, Blitbuffer.TYPE_BB8)
     self.fondo:blitFrom(self.bb, 0, 0, 0, 0, self.w, self.h)
     self.clave = clave
@@ -2058,7 +2208,7 @@ end
 function T:pintar(doc, z)
     z = z or { 0, 0, self.w, self.h }
     if z[3] <= z[1] or z[4] <= z[2] then return z end
-    self:preparar(doc:pagina().plantilla)
+    self:preparar(doc:pagina().plantilla, doc:pagina().alto)
     self.bb:blitFrom(self.fondo, z[1], z[2], z[1], z[2], z[3] - z[1], z[4] - z[2])
     for _, f in ipairs(doc.hoja.trazos) do
         local q = self:zona(D.caja(f))
@@ -2078,7 +2228,7 @@ La pantalla (pintor.lua) y el PDF (pdf.lua) pintan esa misma lista.
 
 local app = ...
 local D = app.cargar("documento")
-local W, H = D.ANCHO, D.ALTO
+local W, H = D.ANCHO, D.ALTO  -- H cambia: lo pone PT.de, segun la pagina
 local FINA, RAYA, FUERTE, ROTULO = 0xBB, 0x99, 0x55, 0x55
 local M = 9  -- margen
 
@@ -2106,7 +2256,7 @@ function HACER.cuadros(r)
     for i = 0, 30 do r[#r + 1] = { "l", 3.75 + i * 5, 0, 3.75 + i * 5, H, 0.12, FINA } end
 end
 function HACER.puntos(r)
-    for j = 0, 35 do
+    for j = 0, math.floor((H - 8) / 5) do
         for i = 0, 30 do r[#r + 1] = { "p", 3.75 + i * 5, 5.25 + j * 5, 0.2, 0x77 } end
     end
 end
@@ -2120,7 +2270,7 @@ end
 function HACER.tareas(r)
     rotulo(r, "Tareas", M, 5, 5) rotulo(r, "Fecha", W - 42, 6)
     raya(r, M, 17, W - M, 17)
-    for i = 0, 15 do
+    for i = 0, 30 do
         local y = 28 + i * 10
         if y > H - 5 then break end
         caja(r, M, y - 6.5, 5, 5, 0.25)
@@ -2152,20 +2302,21 @@ function HACER.semana(r)
     raya(r, W / 2, 14, W / 2, H)
 end
 function HACER.vinetas(r)
-    local ancho, alto = (W - 2 * M - 7) / 2, 38
+    local paso = (H - 8) / 3
+    local ancho, alto = (W - 2 * M - 7) / 2, paso - 21
     for f = 0, 2 do
         for c = 0, 1 do
-            local x, y = M + c * (ancho + 7), 8 + f * 59
+            local x, y = M + c * (ancho + 7), 8 + f * paso
             caja(r, x, y, ancho, alto, 0.35)
             horizontales(r, y + alto + 7, y + alto + 14, 7, x, x + ancho)
         end
     end
 end
 function HACER.pentagrama(r)
-    for i = 0, 8 do horizontales(r, 14 + i * 19, 14 + i * 19 + 8, 2, M, W - M, 0.18, 0x66) end
+    for i = 0, math.floor((H - 28) / 19) do horizontales(r, 14 + i * 19, 14 + i * 19 + 8, 2, M, W - M, 0.18, 0x66) end
 end
 function HACER.caligrafia(r)
-    for i = 0, 8 do
+    for i = 0, math.floor((H - 30) / 19) do
         local y = 12 + i * 19
         raya(r, 0, y, W, y, 0.12, FINA)              -- ascendentes
         raya(r, 0, y + 5, W, y + 5, 0.15, RAYA)      -- ojo
@@ -2184,14 +2335,16 @@ PT.NOMBRE = {}
 for _, x in ipairs(PT.LISTA) do PT.NOMBRE[x[1]] = x[2] end
 
 local hechas = {}
-function PT.de(id)
+function PT.de(id, alto)
     if not HACER[id] then id = "blanco" end  -- de una version mas nueva
-    if not hechas[id] then
+    H = alto or D.ALTO
+    local clave = id .. "|" .. H
+    if not hechas[clave] then
         local r = {}
         HACER[id](r)
-        hechas[id] = r
+        hechas[clave] = r
     end
-    return hechas[id]
+    return hechas[clave]
 end
 
 return PT
@@ -2208,6 +2361,7 @@ PL.GROSORES = {  -- mm
     boli = { 0.25, 0.35, 0.5, 0.7, 1 },
     lapiz = { 0.4, 0.6, 0.9, 1.5, 2.5 },
     pluma = { 0.4, 0.6, 0.8, 1.1, 1.6 },
+    goma = { 1.5, 3, 5, 8, 13 },  -- de ancho
 }
 PL.TONOS = { boli = { 0, 0x55, 0x99 }, lapiz = { 0x33, 0x55, 0x77 }, pluma = { 0, 0x55, 0x99 } }
 
@@ -2339,8 +2493,12 @@ Pantalla de Cuaderno:
     ┌ ‹ Clase de japonés           ↶ ↷  papel ⋮ compartir ┐
     │ (✒)(✎)(🖋)(goma)   • • ● ● ●   ● ● ●     ‹ 3 de 12 › │
     ├─────────────────────────────────────────────────────┤
-    │                       pagina                        │
+    │                       pagina                    (^) │
     └─────────────────────────────────────────────────────┘
+
+El boton redondo recoge la barra, que sube como una cortina, y la hoja ocupa
+toda la pantalla. Sin barra, el mismo boton (o deslizar desde el borde) la
+baja.
 
 El lapiz escribe; el dedo pasa de pagina (o mueve la hoja, si no cabe). El
 lienzo, los dedos y el refresco estan en lienzo.lua.
@@ -2361,6 +2519,7 @@ local CenterContainer = require("ui/widget/container/centercontainer")
 local ConfirmBox = require("ui/widget/confirmbox")
 local FrameContainer = require("ui/widget/container/framecontainer")
 local Geom = require("ui/geometry")
+local OverlapGroup = require("ui/widget/overlapgroup")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local HorizontalSpan = require("ui/widget/horizontalspan")
 local InfoMessage = require("ui/widget/infomessage")
@@ -2371,6 +2530,8 @@ local UIManager = require("ui/uimanager")
 local VerticalGroup = require("ui/widget/verticalgroup")
 local Widget = require("ui/widget/widget")
 local Blitbuffer = require("ffi/blitbuffer")
+local ffi = require("ffi")
+local ffiutil = require("ffi/util")
 local logger = require("logger")
 local P = app.piezas
 local S = P.S
@@ -2405,11 +2566,13 @@ end
 function Vista:leer_opciones()
     local a = G_reader_settings:readSetting(self.AJUSTES) or {}
     self.op = { herramienta = self.NOMBRE[a.herramienta] and a.herramienta or self.INICIAL,
-                rapido = a.rapido == true, g = {}, c = {} }
+                rapido = a.rapido == true, sin_barra = a.sin_barra == true, g = {}, c = {} }
     for _, p in ipairs(PL.ORDEN) do
         self.op.g[p] = type(a.g) == "table" and PL.GROSORES[p][a.g[p]] and a.g[p] or 2
         self.op.c[p] = type(a.c) == "table" and PL.TONOS[p][a.c[p]] and a.c[p] or 1
     end
+    self.op.g.goma = type(a.g) == "table" and PL.GROSORES.goma[a.g.goma] and a.g.goma or 2
+    self.op.enteros = a.enteros == true
 end
 
 ------------------------------------------------------------------
@@ -2424,7 +2587,7 @@ function Punto:paintTo(bb, x, y)
 end
 
 local function muestra(d, c, elegida, alto, al_tocar)
-    local ancho, lado = S(32), S(28)
+    local ancho, lado = S(32), 2 * math.floor(S(28) / 2)  -- par: el aro sale entero
     return P.Toque:new{ ancho = ancho, alto = alto, al_tocar = al_tocar,
         CenterContainer:new{ dimen = Geom:new{ w = ancho, h = alto },
             FrameContainer:new{ bordersize = elegida and P.BORDE or 0, padding = 0, margin = 0, radius = lado / 2, background = P.BLANCO,
@@ -2474,11 +2637,11 @@ function Vista:barra_plumas(W)
     local izq = HorizontalGroup:new{ align = "center", HorizontalSpan:new{ width = S(6) } }
     for _, h in ipairs{ "boli", "lapiz", "pluma", "goma" } do table.insert(izq, self:boton_herramienta(h, S(46), alto)) end
     local h = self.op.herramienta
+    table.insert(izq, HorizontalSpan:new{ width = S(10) })
+    for i in ipairs(PL.GROSORES[h]) do
+        table.insert(izq, muestra(S(2 + 3 * i), 0, i == self.op.g[h], alto, function() self:ajustar_pluma("g", i) end))
+    end
     if h ~= "goma" then
-        table.insert(izq, HorizontalSpan:new{ width = S(10) })
-        for i in ipairs(PL.GROSORES[h]) do
-            table.insert(izq, muestra(S(2 + 3 * i), 0, i == self.op.g[h], alto, function() self:ajustar_pluma("g", i) end))
-        end
         table.insert(izq, HorizontalSpan:new{ width = S(10) })
         for i, c in ipairs(PL.TONOS[h]) do
             table.insert(izq, muestra(S(16), c, i == self.op.c[h], alto, function() self:ajustar_pluma("c", i) end))
@@ -2498,19 +2661,160 @@ function Vista:barra_plumas(W)
         HorizontalSpan:new{ width = math.max(0, W - izq:getSize().w - der:getSize().w) }, der }
 end
 
+-- El boton que recoge y baja la barra: flota sobre la hoja, sin tocar ningun
+-- borde, y es de cristal. Lo pinta `pintar_boton`; esto solo es donde se toca.
+local BOTON = 2 * math.floor(S(40) / 2)
+function Vista:hacer_boton()
+    return P.Toque:new{ ancho = BOTON, alto = BOTON, al_tocar = function() self:alternar_barra() end,
+                        HorizontalSpan:new{ width = 0 } }
+end
+
+-- Donde va, si la barra acaba en la altura y
+function Vista:sitio_boton(y) return self.dimen.w - BOTON - S(16), y + S(12) end
+
 function Vista:construir()
     local W, H, linea = self.dimen.w, self.dimen.h, P.BORDE_PORTADA
-    local function raya() return LineWidget:new{ background = P.NEGRO, dimen = Geom:new{ w = W, h = linea } } end
-    local arriba = VerticalGroup:new{ align = "left", self:barra_arriba(W), self:barra_plumas(W), raya() }
-    self.arriba = arriba:getSize().h
+    if self.barra_suelta then self.barra_suelta:free() self.barra_suelta = nil end
+    local barra = VerticalGroup:new{ align = "left", self:barra_arriba(W), self:barra_plumas(W),
+        LineWidget:new{ background = P.NEGRO, dimen = Geom:new{ w = W, h = linea } } }
+    self.alto_barra = barra:getSize().h
+    self.arriba = self.op.sin_barra and 0 or self.alto_barra
     self.lx, self.ly = 0, self.arriba
-    local alto = H - self.arriba
-    -- En vertical cabe entera; en horizontal va a lo ancho y se desliza
-    self.PPM = W < H and math.min(W / D.ANCHO, alto / D.ALTO) or W / D.ANCHO
+    self.PPM = W / D.ANCHO  -- a lo ancho; lo que no quepa de alto se desliza
+    local cuerpo = VerticalGroup:new{ align = "left" }
+    if self.op.sin_barra then self.barra_suelta = barra else table.insert(cuerpo, barra) end
+    table.insert(cuerpo, self:hueco(W, H - self.arriba))
+    self.b_barra = self:hacer_boton()
+    self.b_barra.overlap_offset = { self:sitio_boton(self.arriba) }
     self[1] = FrameContainer:new{
         bordersize = 0, padding = 0, margin = 0, background = P.BLANCO, width = W, height = H,
-        VerticalGroup:new{ align = "left", arriba, self:hueco(W, alto) },
+        OverlapGroup:new{ dimen = Geom:new{ w = W, h = H }, allow_mirroring = false, cuerpo, self.b_barra },
     }
+end
+
+------------------------------------------------------------------
+-- La cortina: la barra sube o baja en unos pocos cuadros sin grises (A2, la
+-- onda mas corta del panel), y al final un refresco normal. Lo escrito no se
+-- mueve de sitio si puede; si la hoja empezaba bajo la barra, sube con ella.
+------------------------------------------------------------------
+local CUADROS, PAUSA_CUADRO = 6, 70000  -- microsegundos
+
+local function dos_tonos(bb)
+    local p, ancho, salto = ffi.cast("uint8_t*", bb.data), bb:getWidth(), tonumber(bb.stride)
+    for y = 0, bb:getHeight() - 1 do
+        local f = p + y * salto
+        for x = 0, ancho - 1 do f[x] = f[x] < 0xA0 and 0 or 255 end
+    end
+end
+
+function Vista:alternar_barra()
+    if self.gesto or self.desliz or self.cerrada then return end
+    local W, H, h = self.dimen.w, self.dimen.h, self.alto_barra
+    local bajar, t = self.op.sin_barra, self.t
+    local antes = self.ly - t.oy * t.ppm  -- donde esta el borde de arriba de la hoja
+    local hoja = Blitbuffer.new(W, H, Blitbuffer.TYPE_BB8)
+    if bajar then hoja:blitFrom(t.bb, 0, 0, 0, 0, W, H) end
+    self.op.sin_barra = not bajar
+    self:recordar()
+    t.oy = ((bajar and h or 0) - antes) / t.ppm
+    if self[1] then self[1]:free() end
+    self:construir()
+    t = self.t
+    local despues = self.ly - t.oy * t.ppm
+    if not bajar then hoja:blitFrom(t.bb, 0, 0, 0, 0, W, H) end
+    local mueve = math.floor(math.abs(despues - antes) + 0.5)
+
+    local barra = Blitbuffer.new(W, h, Blitbuffer.TYPE_BB8)
+    barra:fill(P.BLANCO)
+    ;(self.barra_suelta or self[1][1][1][1]):paintTo(barra, 0, 0)
+    dos_tonos(hoja)
+    dos_tonos(barra)
+    local cuadro = Blitbuffer.new(W, H, Blitbuffer.TYPE_BB8)
+    -- Si la hoja no se mueve, solo cambia la franja de la barra
+    local alto = mueve > 0 and H or math.min(H, h + BOTON + S(16))
+    for i = 1, CUADROS do
+        local p = 1 - (1 - i / CUADROS) ^ 2  -- frena al llegar
+        local ve = math.floor(h * (bajar and p or 1 - p) + 0.5)      -- lo que asoma de la barra
+        local baja = math.floor(mueve * (bajar and p or 1 - p) + 0.5)
+        cuadro:fill(P.BLANCO)
+        cuadro:blitFrom(hoja, 0, baja, 0, 0, W, H - baja)
+        if ve > 0 then cuadro:blitFrom(barra, 0, 0, 0, h - ve, W, ve) end
+        self:pintar_boton(cuadro, ve, cuadro, 0, 0, true)
+        Screen.bb:blitFrom(cuadro, 0, 0, 0, 0, W, alto)
+        -- El primero viene de una pantalla con grises, y A2 no los admite
+        if i == 1 then Screen:refreshFast(0, 0, W, alto) else Screen:refreshA2(0, 0, W, alto) end
+        ffiutil.usleep(PAUSA_CUADRO)
+    end
+    hoja:free()
+    barra:free()
+    cuadro:free()
+    UIManager:setDirty(self, "ui")
+end
+
+-- Cristal en tinta: lo que hay detras, desenfocado y aclarado, con un contorno
+-- fino y un brillo por dentro. `fuente` es la hoja sin el boton y (fx, fy), su
+-- esquina en `bb`: si se leyera de la pantalla, cada repintado lo aclararia mas.
+local cristal
+function Vista:pintar_boton(bb, y, fuente, fx, fy, sin_grises)
+    local px, py = self:sitio_boton(y)
+    local n, r = BOTON, BOTON / 2
+    cristal = cristal or Blitbuffer.new(n, n, Blitbuffer.TYPE_BB8)
+    cristal:fill(P.BLANCO)
+    cristal:blitFrom(fuente, 0, 0, px - fx, py - fy, n, n)
+    local p, salto = ffi.cast("uint8_t*", cristal.data), tonumber(cristal.stride)
+    -- Media de cada franja, a lo ancho y a lo alto
+    local v, suma = S(5), ffi.new("int[?]", n + 1)
+    for eje = 1, 2 do
+        local a, b = eje == 1 and 1 or salto, eje == 1 and salto or 1
+        for l = 0, n - 1 do
+            for k = 0, n - 1 do suma[k + 1] = suma[k] + p[l * b + k * a] end
+            for k = 0, n - 1 do
+                local de, hasta = math.max(0, k - v), math.min(n, k + v + 1)
+                p[l * b + k * a] = (suma[hasta] - suma[de]) / (hasta - de)
+            end
+        end
+    end
+    local borde = P.BORDE
+    for j = 0, n - 1 do
+        local dy = j + 0.5 - r
+        for i = 0, n - 1 do
+            local dx = i + 0.5 - r
+            local d = r - math.sqrt(dx * dx + dy * dy)  -- hacia dentro desde el canto
+            local q = p + j * salto + i
+            if d >= 0 then
+                if d < borde then q[0] = sin_grises and 0 or 0x8C
+                elseif d < 2.2 * borde or sin_grises then q[0] = 255
+                -- Mas claro arriba, como si le diera la luz
+                else q[0] = 255 - (255 - q[0]) * (0.38 + 0.22 * (j / n)) - 5 * (j / n) end
+            end
+        end
+    end
+    P.icono(self.op.sin_barra and "engawa.abajo" or "engawa.arriba", S(24)):paintTo(cristal, math.floor(r - S(12)), math.floor(r - S(12)))
+    for j = 0, n - 1 do
+        local dy = j + 0.5 - r
+        local m = math.floor(math.sqrt(r * r - dy * dy))
+        if m > 0 and py + j >= 0 then bb:blitFrom(cristal, px + r - m, py + j, r - m, j, 2 * m, 1) end
+    end
+end
+
+function Vista:poner_boton(bb) self:pintar_boton(bb, self.arriba, self.t.bb, self.lx, self.ly) end
+
+function Vista:paintTo(bb, x, y)
+    Lienzo.paintTo(self, bb, x, y)
+    self:poner_boton(bb)
+end
+
+-- El trazo se pinta directo en la pantalla: el boton vuelve a ir encima
+function Vista:ensuciar(z, t)
+    Lienzo.ensuciar(self, z, t)
+    local px, py = self:sitio_boton(self.arriba)
+    if z[3] > px and z[1] < px + BOTON and z[2] + self.ly < py + BOTON and z[4] + self.ly > py then self:poner_boton(Screen.bb) end
+end
+
+function Vista:lapiz_admite(x, y)
+    local px, py = self:sitio_boton(self.arriba)
+    if x >= px and x < px + BOTON and y >= py and y < py + BOTON then return false end
+    return Lienzo.lapiz_admite(self, x, y)
 end
 
 -- No hay barra de estado
@@ -2521,6 +2825,7 @@ function Vista:redibujar(todo)
     if self.cerrada then return end
     if self[1] then self[1]:free() end
     self:construir()
+    if not todo and self.op.sin_barra then return end  -- la barra no se ve
     UIManager:setDirty(self, "ui", not todo and Geom:new{ x = 0, y = 0, w = self.dimen.w, h = self.arriba } or nil)
 end
 
@@ -2529,12 +2834,12 @@ end
 ------------------------------------------------------------------
 function Vista:encajar()
     local t = self.t
-    local function uno(o, papel, px)
+    local function uno(o, papel, px, al_principio)
         local ve = px / t.ppm
-        o = ve >= papel and (papel - ve) / 2 or math.max(0, math.min(o, papel - ve))
+        o = ve >= papel and (al_principio and 0 or (papel - ve) / 2) or math.max(0, math.min(o, papel - ve))
         return math.floor(o * t.ppm + 0.5) / t.ppm  -- pixel entero: el grano no baila
     end
-    t.ox, t.oy = uno(t.ox, D.ANCHO, t.w), uno(t.oy, D.ALTO, t.h)
+    t.ox, t.oy = uno(t.ox, D.ANCHO, t.w), uno(t.oy, self.doc:pagina().alto, t.h, true)
 end
 
 function Vista:pintar_todo()
@@ -2543,7 +2848,7 @@ function Vista:pintar_todo()
 end
 
 function Vista:cabe_a_lo_ancho() return D.ANCHO * self.t.ppm <= self.t.w + 1 end
-function Vista:cabe() return self:cabe_a_lo_ancho() and D.ALTO * self.t.ppm <= self.t.h + 1 end
+function Vista:cabe() return self:cabe_a_lo_ancho() and self.doc:pagina().alto * self.t.ppm <= self.t.h + 1 end
 
 function Vista:ver_todo()
     self.t.oy = 0
@@ -2557,6 +2862,10 @@ end
 
 function Vista:onDesliza(a, ges)
     local dir = ges.direction
+    if self.op.sin_barra and dir == "south" and not self.desliz and ges.pos and ges.pos.y < S(50) then
+        self:alternar_barra()
+        return true
+    end
     if not self.desliz and self:cabe_a_lo_ancho() and (dir == "west" or dir == "east") then
         self:ir(self.doc.actual + (dir == "west" and 1 or -1))
         return true
@@ -2568,15 +2877,15 @@ end
 ------------------------------------------------------------------
 -- Lapiz
 ------------------------------------------------------------------
-local function en_papel(x, y) return x >= 0 and y >= 0 and x <= D.ANCHO and y <= D.ALTO end
 
 function Vista:lapiz_baja(px, py, goma)
     local x, y = self:mm(px, py)
-    if not en_papel(x, y) then return end
+    if x < 0 or y < 0 or x > D.ANCHO or y > self.doc:pagina().alto then return end
     local h = goma and "goma" or self.op.herramienta
     if h == "goma" then
-        self.gesto = { h = h, x = x, y = y, o = { a = "quitar" } }
-        return self:borrar_en(x, y)
+        self.gesto = { h = h, x = x, y = y }
+        self.doc:empezar_goma()
+        return self:borrar(x, y, x, y)
     end
     self.gesto = { h = h }
     x, y = D.redondo(x), D.redondo(y)
@@ -2591,17 +2900,15 @@ function Vista:lapiz_mueve(px, py)
     if not g then return end
     local x, y = self:mm(px, py)
     if g.h == "goma" then
-        -- Tambien lo que hay entre las dos muestras
-        local dx, dy = x - g.x, y - g.y
-        local n = math.max(1, math.ceil(math.sqrt(dx * dx + dy * dy) / 1.5))
-        for i = 1, n do self:borrar_en(g.x + dx * i / n, g.y + dy * i / n) end
+        if (x - g.x) ^ 2 + (y - g.y) ^ 2 < 0.04 then return end
+        self:borrar(g.x, g.y, x, y)
         g.x, g.y = x, y
         return
     end
     local p = self.fig.p
     local n = #p
     x = D.redondo(math.max(0, math.min(D.ANCHO, x)))
-    y = D.redondo(math.max(0, math.min(D.ALTO, y)))
+    y = D.redondo(math.max(0, math.min(self.doc:pagina().alto, y)))
     local dx, dy = x - p[n - 2], y - p[n - 1]
     if dx * dx + dy * dy < 0.01 then return end  -- menos de 0,1 mm no se ve y ocupa
     p[n + 1], p[n + 2], p[n + 3] = x, y, D.redondo(PL.k(g.h, L.fuerza(), dx, dy, n > 3 and p[n] or nil))
@@ -2613,8 +2920,8 @@ function Vista:lapiz_sube()
     self.gesto, self.fig = nil, nil
     if not g then return end
     if g.h == "goma" then
-        if #g.o == 0 then return end
-        self.doc:apuntar(g.o)
+        if not self.doc:acabar_goma() then return end
+        self:refrescar(true)
     else
         if f.t == "lapiz" and #f.p == 3 then
             self.fig = f
@@ -2630,13 +2937,12 @@ end
 -- Una pantalla nueva o el cierre, con el lapiz apoyado: el trazo se queda
 function Vista:terminar() self:lapiz_sube() end
 
-function Vista:borrar_en(x, y)
-    local f = self.doc:tocar(x, y, S(4) / self.t.ppm)
-    while f do
-        self.doc:quitar(f, self.gesto.o)
-        self:repintar_caja(D.caja(f))
-        f = self.doc:tocar(x, y, S(4) / self.t.ppm)
-    end
+-- La goma, de un punto a otro (mm)
+function Vista:borrar(x0, y0, x1, y1)
+    local a, b, c, d = self.doc:gomar(x0, y0, x1, y1, PL.GROSORES.goma[self.op.g.goma] / 2, self.op.enteros)
+    if not a then return end
+    self:ensuciar(self.t:pintar(self.doc, self.t:zona(a, b, c, d)), self.t)
+    self:refrescar()
 end
 
 function Vista:historia(que)
@@ -2644,9 +2950,11 @@ function Vista:historia(que)
     local o = self.doc[que](self.doc)
     if not o then return end
     local a, b, c, d = math.huge, math.huge, -math.huge, -math.huge
-    for _, x in ipairs(o) do
-        local x0, y0, x1, y1 = D.caja(x[1])
-        a, b, c, d = math.min(a, x0), math.min(b, y0), math.max(c, x1), math.max(d, y1)
+    for _, l in ipairs{ o.quita, o.pone } do
+        for _, x in ipairs(l) do
+            local x0, y0, x1, y1 = D.caja(x[1])
+            a, b, c, d = math.min(a, x0), math.min(b, y0), math.max(c, x1), math.max(d, y1)
+        end
     end
     self:repintar_caja(a, b, c, d)
     self:cambiado()
@@ -2806,6 +3114,7 @@ function Vista:menu()
         {
             { "Añadir página", function() self:pagina_nueva() end },
             { "Ver la página entera", function() self:ver_todo() end },
+            { "Borrar trazos enteros", function() self:alternar("enteros") end, self.op.enteros },
             { "Respuesta rápida, sin grises", function() self:alternar("rapido") end, self.op.rapido },
         },
         {

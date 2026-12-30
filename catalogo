@@ -1,18 +1,18 @@
-n1l4jJHy/vW/wxW0ViHUuujWqpXMjegBbjwW6vugCJ3vkrXdqrhIv/Vdy+2QE7LzPOFjvVi+IDNLqeIJ67FqBA==
+DPwBES8cDxEzsF6Kz9DTMn6yDhyCZY1+zT2KHhtuYddN1mCFtO/7Z+7v+aQcaQHZBB8jD3NiLOD5nZ/aPy14BQ==
 {
  "paquete": "engawa-catalogo",
- "serie": 2026122805,
+ "serie": 2026123001,
  "apps": [
   {
    "id": "cuaderno",
    "nombre": "Cuaderno",
    "resumen": "Escribe a mano con bolígrafo, lápiz o pluma, con plantillas, y envíalo a Google Drive en PDF.",
-   "version": 5,
+   "version": 6,
    "engawa_min": 2026122801,
    "icono": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"48\" height=\"48\" viewBox=\"0 0 24 24\"><g fill=\"none\" stroke=\"#000000\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M19 11.5V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8\"/><path d=\"M3.5 7.5h3M3.5 12h3M3.5 16.5h3\"/><path d=\"M10 14.5 11 11 18.5 3.5 21 6 13.5 13.5Z\"/><path d=\"M10 17.5h5.5\"/></g></svg>\n",
-   "blob": "app-cuaderno-5.bin",
-   "tam": 125250,
-   "sha256": "d7a349afae94a2e497de75292b5655f1c853a81f28d94cf5e21564d41ac5f4fe",
+   "blob": "app-cuaderno-6.bin",
+   "tam": 138666,
+   "sha256": "1bb58544878d97f6c4b1b7d9ff9fc8270204ae0ed18a01445f575d4a6e13af9b",
    "ficheros": [
     {
      "ruta": "app.lua",
@@ -26,8 +26,8 @@ n1l4jJHy/vW/wxW0ViHUuujWqpXMjegBbjwW6vugCJ3vkrXdqrhIv/Vdy+2QE7LzPOFjvVi+IDNLqeIJ
     },
     {
      "ruta": "documento.lua",
-     "tam": 8725,
-     "sha256": "d6de9daf8348cec2f88f14328a7abc6a7205ca7088ba6ee68061b67444a78881"
+     "tam": 14461,
+     "sha256": "7095d4b1e4783403cc88f5c9886c033dd4a711f0995061b720a437385a84fa99"
     },
     {
      "ruta": "drive.lua",
@@ -37,7 +37,7 @@ n1l4jJHy/vW/wxW0ViHUuujWqpXMjegBbjwW6vugCJ3vkrXdqrhIv/Vdy+2QE7LzPOFjvVi+IDNLqeIJ
     {
      "ruta": "ficha.json",
      "tam": 227,
-     "sha256": "fb6794802f163322f9fb9ccd6173d17f52cc57dd5fd8c7935f046b74a08a8c07"
+     "sha256": "1e785ea28d05edc256b71c35e21bb47be718945abd122af1546e544adbdad2e9"
     },
     {
      "ruta": "icono.svg",
@@ -136,8 +136,8 @@ n1l4jJHy/vW/wxW0ViHUuujWqpXMjegBbjwW6vugCJ3vkrXdqrhIv/Vdy+2QE7LzPOFjvVi+IDNLqeIJ
     },
     {
      "ruta": "pdf.lua",
-     "tam": 3799,
-     "sha256": "d97ec89a0d393b701023a1720a61feb291caee17b519ca93f5b6c110c695a88d"
+     "tam": 3815,
+     "sha256": "ae6196ff4495af9d97840ace0eded0e42aa39b8531652bf34182ffb30943189c"
     },
     {
      "ruta": "pincel.lua",
@@ -146,18 +146,18 @@ n1l4jJHy/vW/wxW0ViHUuujWqpXMjegBbjwW6vugCJ3vkrXdqrhIv/Vdy+2QE7LzPOFjvVi+IDNLqeIJ
     },
     {
      "ruta": "pintor.lua",
-     "tam": 5965,
-     "sha256": "9510789db7a47bfb3e014747b543272f5b5b619ad1c83c453e91db5c0b2fc837"
+     "tam": 6063,
+     "sha256": "90ed085cefc89810f655c191feec44e0c3adbaea45a0fba00dc86499a643cc7e"
     },
     {
      "ruta": "plantillas.lua",
-     "tam": 4854,
-     "sha256": "07645b051325f5db216982f4dfdefd6d68df6bd37f84c59cc8352cdceb6be352"
+     "tam": 5077,
+     "sha256": "3aa8128b3a6810169404777bc7e4ee0e6a2dd737b836152f4c5af3e5d04ed385"
     },
     {
      "ruta": "plumas.lua",
-     "tam": 1385,
-     "sha256": "686d7ce1bdd22d23a243ff43758d55cb915f20b474ba4183472358444b3f5f49"
+     "tam": 1431,
+     "sha256": "d7d926b2fd937d883b8fc297cb38c5334a2c83e68cd2376e00d631461d6f0f98"
     },
     {
      "ruta": "selector.lua",
@@ -166,8 +166,8 @@ n1l4jJHy/vW/wxW0ViHUuujWqpXMjegBbjwW6vugCJ3vkrXdqrhIv/Vdy+2QE7LzPOFjvVi+IDNLqeIJ
     },
     {
      "ruta": "vista.lua",
-     "tam": 25926,
-     "sha256": "664893ffa2ae7a2645146af4ef8bb5bef1946d700ec7d55f98a1adcad500d15a"
+     "tam": 33223,
+     "sha256": "3f971012af3a18870d265a4ab0a59a701a53c1f9ac7a1ccc1229fa347c975912"
     }
    ]
   },
