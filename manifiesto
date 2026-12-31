@@ -1,13 +1,13 @@
-r3Zq0GUofNGZ3Zrtq0lbeVOlqzxANWol1repN4JNcVeOVKfIvUIjTvMZTSAUic8Kbl50CKHHq3BiIW4aKQdWAg==
+1naDMJ7VG/+EQPsyn7aOHAnxiFhHh4QdWKnopyc4L2gg/6Eo7IXEdxjG2JaZvxemOzrKz/6aDpuFKcmTz+KUCw==
 {
  "paquete": "engawa",
- "version": 2026123102,
+ "version": 2026123103,
  "novedades": [
-  "Tus libros y manga de Amazon (KFX y AZW3) se leen en Engawa sin copiarlos, con portada y ficha. Ponle nombre a una serie desde su ficha."
+  "Recupera por dónde ibas en el lector de Amazon: tus libros a medias salen en «Seguir leyendo» y los acabados cuentan como leídos."
  ],
- "blob": "engawa-2026123102.bin",
- "tam": 784186,
- "sha256": "5e49bc80bc1614f19df8498e7f16c2189a8ea428179f9580a90edece087bd088",
+ "blob": "engawa-2026123103.bin",
+ "tam": 795289,
+ "sha256": "ac72501da61a99552b93a6eb77c0b3db39182e4f37bec38d89f2b8184cafb4e4",
  "ficheros": [
   {
    "ruta": "plugins/engawa.koplugin/_meta.lua",
@@ -16,8 +16,8 @@ r3Zq0GUofNGZ3Zrtq0lbeVOlqzxANWol1repN4JNcVeOVKfIvUIjTvMZTSAUic8Kbl50CKHHq3BiIW4a
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_amazon.lua",
-   "tam": 15163,
-   "sha256": "1c64734b8034b8c0493b3c028ef24cfb78233d32a6c099b151c5cec27a56471e"
+   "tam": 15200,
+   "sha256": "0f64abbbe8f09eeb89f0d3cb62574bc21060b3305814c4b14c97de53ebf5a497"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_apps.lua",
@@ -110,6 +110,11 @@ r3Zq0GUofNGZ3Zrtq0lbeVOlqzxANWol1repN4JNcVeOVKfIvUIjTvMZTSAUic8Kbl50CKHHq3BiIW4a
    "sha256": "045151772bc951a4cdd16c1eee0744aed5d9f59fab12c3fbb900f8e4a788e109"
   },
   {
+   "ruta": "plugins/engawa.koplugin/engawa_progreso.lua",
+   "tam": 10171,
+   "sha256": "ef31fd8b7b37bad8c67fa2ec6c4be12f37c030f3e7739a7c9f9ce72d93c8331c"
+  },
+  {
    "ruta": "plugins/engawa.koplugin/engawa_reposo.lua",
    "tam": 13591,
    "sha256": "b8000b0903e04d753e1d9983e16f247c9de7750831000b135b7896b4c2772ec5"
@@ -131,8 +136,8 @@ r3Zq0GUofNGZ3Zrtq0lbeVOlqzxANWol1repN4JNcVeOVKfIvUIjTvMZTSAUic8Kbl50CKHHq3BiIW4a
   },
   {
    "ruta": "plugins/engawa.koplugin/main.lua",
-   "tam": 41915,
-   "sha256": "fe81815739594cbece7b4575befe0abb0d1af332220c7f47ef069f1bee6d2063"
+   "tam": 42810,
+   "sha256": "23cc57c94fd281457ec7dedc13f6093ddedf101c7d344fd25e574e64d709a042"
   },
   {
    "ruta": "plugins/engawa.koplugin/lib/libengawa-armhf.so",
@@ -422,7 +427,7 @@ r3Zq0GUofNGZ3Zrtq0lbeVOlqzxANWol1repN4JNcVeOVKfIvUIjTvMZTSAUic8Kbl50CKHHq3BiIW4a
   {
    "ruta": "plugins/engawa.koplugin/version.txt",
    "tam": 11,
-   "sha256": "3ad848a1164a1c669e79ee600111e32a4f7250082559699cb41e39b42fdaf00e"
+   "sha256": "cdea7b35e6206ed71decebe79c0bd2bdaf89a8bcc9dbb4ce83b750b8add472a7"
   }
  ]
 }
