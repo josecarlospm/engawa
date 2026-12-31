@@ -3,6 +3,433 @@ return {
     fullname = _("Engawa"),
     description = _([[Pantalla de inicio propia: un libro destacado y filas de portadas (seguir leyendo, siguiente tomo de tus series, novedades, terminados).]]),
 }
+--[[
+Lee por dentro los libros en formato de Amazon (docs/formatos-amazon.md).
+Solo lee: nunca escribe en ellos ni saca copias.
+
+    ficha(ruta) -> {
+        tipo    = "pdf" | "comic" | "texto" | "mobi" | "protegido" | "otro",
+        titulo, autor, idioma, sinopsis,
+        desde, largo         -- pdf: donde esta el PDF dentro del KFX
+        paginas = { {desde, largo, mime}, ... }, portada = {...}, al_reves   -- comic
+    }
+
+Los ficheros con proteccion anticopia dan "protegido" y no se abren.
+No depende de KOReader, para poder probarlo fuera (pruebas/amazon.lua).
+]]
+
+local bit = require("bit")
+local ffi = require("ffi")
+local M = {}
+
+------------------------------------------------------------------
+-- Enteros
+------------------------------------------------------------------
+local function be16(s, p) local a, b = s:byte(p, p + 1); return a * 256 + b end
+local function be32(s, p) local a, b, c, d = s:byte(p, p + 3); return ((a * 256 + b) * 256 + c) * 256 + d end
+local function le32(s, p) local a, b, c, d = s:byte(p, p + 3); return ((d * 256 + c) * 256 + b) * 256 + a end
+local function le64(s, p) return le32(s, p) + le32(s, p + 4) * 4294967296 end
+
+------------------------------------------------------------------
+-- Ion binario. Los simbolos salen como tablas { sym = n } unicas (se
+-- pueden comparar), los campos de una estructura van por numero, las
+-- anotaciones se quitan y los nulos de una lista son `false`.
+------------------------------------------------------------------
+local simbolos = {}
+local function sym(n)
+    local s = simbolos[n]
+    if not s then s = { sym = n }; simbolos[n] = s end
+    return s
+end
+M.sym = sym
+
+local NADA = {}      -- relleno
+local MARCA = "\224\1\0\234"
+local doble, sencillo = ffi.new("union { uint8_t b[8]; double d; }"), ffi.new("union { uint8_t b[4]; float f; }")
+
+local function varuint(s, p)
+    local n = 0
+    while true do
+        local c = s:byte(p); p = p + 1
+        n = n * 128 + c % 128
+        if c >= 128 then return n, p end
+    end
+end
+
+local function entero(s, p, fin)
+    local n = 0
+    for i = p, fin - 1 do n = n * 256 + s:byte(i) end
+    return n
+end
+
+local valor
+local function lista(s, p, fin)
+    local r = {}
+    while p < fin do
+        if s:sub(p, p + 3) == MARCA then p = p + 4
+        else
+            local v; v, p = valor(s, p)
+            if v == nil then v = false end
+            if v ~= NADA then r[#r + 1] = v end
+        end
+    end
+    return r
+end
+
+function valor(s, p)
+    local c = s:byte(p); p = p + 1
+    local t, l = bit.rshift(c, 4), c % 16
+    if l == 15 then return nil, p end
+    if t == 1 then return l == 1, p end
+    if l == 14 or (t == 13 and l == 1) then l, p = varuint(s, p) end
+    local fin = p + l
+    if fin > #s + 1 then error("Ion cortado") end
+    if t == 0 then return NADA, fin
+    elseif t == 2 then return entero(s, p, fin), fin
+    elseif t == 3 then return -entero(s, p, fin), fin
+    elseif t == 4 then
+        if l == 4 then for i = 0, 3 do sencillo.b[i] = s:byte(p + 3 - i) end return tonumber(sencillo.f), fin end
+        if l == 8 then for i = 0, 7 do doble.b[i] = s:byte(p + 7 - i) end return tonumber(doble.d), fin end
+        return 0, fin
+    elseif t == 5 then
+        if l == 0 then return 0, fin end
+        local a = s:byte(p); local neg, x = bit.band(a, 64) ~= 0, a % 64
+        p = p + 1
+        if a < 128 then
+            repeat local b = s:byte(p); p = p + 1; x = x * 128 + b % 128 until b >= 128
+        end
+        local m = 0
+        if p < fin then
+            local b = s:byte(p)
+            m = b % 128
+            for i = p + 1, fin - 1 do m = m * 256 + s:byte(i) end
+            if b >= 128 then m = -m end
+        end
+        return m * 10 ^ (neg and -x or x), fin
+    elseif t == 7 then return sym(entero(s, p, fin)), fin
+    elseif t == 8 or t == 9 or t == 10 then return s:sub(p, fin - 1), fin
+    elseif t == 11 or t == 12 then return lista(s, p, fin), fin
+    elseif t == 13 then
+        local r = {}
+        while p < fin do
+            local k, v; k, p = varuint(s, p); v, p = valor(s, p)
+            if v ~= NADA then r[k] = v end
+        end
+        return r, fin
+    elseif t == 14 then
+        local n; n, p = varuint(s, p)
+        return (valor(s, p + n)), fin
+    end
+    return nil, fin
+end
+
+function M.ion(s) return lista(s, 1, #s + 1) end
+
+------------------------------------------------------------------
+-- KFX: un indice de entidades (id, tipo, posicion, largo)
+------------------------------------------------------------------
+M.Kfx = {}
+M.Kfx.__index = M.Kfx
+
+-- Devuelve el contenedor abierto; hay que cerrarlo con :cerrar()
+function M.abrir_kfx(ruta)
+    local f = io.open(ruta, "rb")
+    if not f then return nil, "no se puede leer" end
+    local cab = f:read(18)
+    if not cab or #cab < 18 or cab:sub(1, 4) ~= "CONT" then f:close(); return nil, "no es KFX" end
+    local k = setmetatable({ f = f, tam = f:seek("end"), por_tipo = {}, por_id = {} }, M.Kfx)
+    local ok, err = pcall(function()
+        k.base = le32(cab, 7)
+        local info = M.ion(k:trozo(le32(cab, 11), le32(cab, 15)))[1]
+        k.info = info
+        local ind = k:trozo(info[413], info[414])
+        for p = 1, #ind - 23, 24 do
+            local e = { id = le32(ind, p), tipo = le32(ind, p + 4),
+                        desde = k.base + le64(ind, p + 8), largo = le64(ind, p + 16) }
+            local t = k.por_tipo[e.tipo]
+            if not t then t = {}; k.por_tipo[e.tipo] = t; k.por_id[e.tipo] = {} end
+            t[#t + 1] = e
+            k.por_id[e.tipo][e.id] = e
+        end
+    end)
+    if not ok then f:close(); return nil, err end
+    return k
+end
+
+function M.Kfx:trozo(desde, largo)
+    if desde < 0 or largo < 0 or desde + largo > self.tam then error("KFX cortado") end
+    self.f:seek("set", desde)
+    return self.f:read(largo) or ""
+end
+
+-- Donde empiezan los datos de una entidad, sin su cabecera
+function M.Kfx:sitio(e)
+    if not e.datos then
+        local c = self:trozo(e.desde, 10)
+        if c:sub(1, 4) ~= "ENTY" then error("entidad rara") end
+        local h = le32(c, 7)
+        e.datos, e.n = e.desde + h, e.largo - h
+    end
+    return e.datos, e.n
+end
+
+function M.Kfx:crudo(e) return self:trozo(self:sitio(e)) end
+function M.Kfx:leer(e) return M.ion(self:crudo(e))[1] end
+function M.Kfx:cerrar() if self.f then self.f:close(); self.f = nil end end
+
+-- Los nombres propios del libro ("e6", "resource/rsrc8WN"): nombre -> id
+function M.Kfx:nombres()
+    if self._nombres then return self._nombres end
+    local r = {}
+    if self.info[415] then
+        local st = M.ion(self:trozo(self.info[415], self.info[416]))[1] or {}
+        local base = 10
+        for _, imp in ipairs(type(st[6]) == "table" and st[6] or {}) do base = base + (imp[8] or 0) end
+        for i, n in ipairs(st[7] or {}) do if n then r[n] = base + i - 1 end end
+    end
+    self._nombres = r
+    return r
+end
+
+function M.Kfx:metadatos()
+    local r = {}
+    local e = self.por_tipo[490] and self.por_tipo[490][1]
+    if e then
+        for _, grupo in ipairs(self:leer(e)[491] or {}) do
+            for _, d in ipairs(grupo[258] or {}) do
+                if type(d[492]) == "string" and r[d[492]] == nil then r[d[492]] = d[307] end
+            end
+        end
+    end
+    return r
+end
+
+-- Donde empieza cada seccion, en orden de lectura, contado en letras; .total
+function M.Kfx:mapa()
+    local e = self.por_tipo[265] and self.por_tipo[265][1]
+    local l = e and self:leer(e)
+    l = l and (l[181] or l)
+    local t = {}
+    for _, x in ipairs(l or {}) do
+        if type(x) == "table" and x[174] and x[184] then t[#t + 1] = x[184]; t.total = x[184] + (x[144] or 0) end
+    end
+    return #t > 0 and t or nil
+end
+
+local function limpio(s)
+    if type(s) ~= "string" then return nil end
+    s = s:gsub("^%s+", ""):gsub("%s+$", "")
+    if s == "" or s == "Unknown" or s == "Desconocido" then return nil end
+    return s
+end
+
+local function ficha_kfx(ruta)
+    local k, err = M.abrir_kfx(ruta)
+    if not k then return { tipo = "otro", motivo = err } end
+    local r = { tipo = "otro" }
+    local ok, fallo = pcall(function()
+        local md = k:metadatos()
+        r.enviado = md.cde_content_type == "PDOC"   -- mandado por la persona: su "autor" puede ser ella
+        r.titulo, r.autor, r.idioma, r.sinopsis = limpio(md.title), limpio(md.author), limpio(md.language), limpio(md.description)
+        if r.titulo then r.titulo = r.titulo:gsub("%.pdf$", "") end
+        -- Cuantas paginas (secciones) y cuanto texto: un tomo escaneado casi no tiene
+        r.secciones = k.por_tipo[260] and #k.por_tipo[260] or 0
+        local mapa = k:mapa()
+        r.letras = mapa and mapa.total
+        for _, e in ipairs(k.por_tipo[417] or {}) do
+            local d, n = k:sitio(e)
+            if k:trozo(d, 5) == "%PDF-" then r.tipo, r.desde, r.largo = "pdf", d, n; return end
+        end
+        if k.por_tipo[145] and k.por_tipo[259] then r.tipo = "texto" end
+    end)
+    k:cerrar()
+    if not ok then return { tipo = "otro", motivo = fallo } end
+    return r
+end
+
+------------------------------------------------------------------
+-- MOBI / AZW / AZW3: base de datos Palm con registros
+------------------------------------------------------------------
+local MIME = { { "^\255\216\255", "image/jpeg" }, { "^GIF8", "image/gif" }, { "^\137PNG", "image/png" }, { "^BM", "image/bmp" } }
+
+local function ficha_mobi(f, tam)
+    f:seek("set", 0)
+    local cab = f:read(78)
+    if not cab or #cab < 78 or cab:sub(61, 68) ~= "BOOKMOBI" then return { tipo = "otro" } end
+    local n = be16(cab, 77)
+    local ind = f:read(n * 8)
+    if not ind or #ind < n * 8 or n < 2 then return { tipo = "otro" } end
+    local pos = {}
+    for i = 0, n - 1 do pos[i] = be32(ind, i * 8 + 1) end
+    pos[n] = tam
+    f:seek("set", pos[0])
+    local r0 = f:read(math.min(pos[1] - pos[0], 65536)) or ""
+    if #r0 < 132 or r0:sub(17, 20) ~= "MOBI" then return { tipo = "otro" } end
+    if be16(r0, 13) ~= 0 then return { tipo = "protegido" } end
+
+    local version, primera, largo_cab = be32(r0, 37), be32(r0, 109), be32(r0, 21)
+    local ex = {}
+    local e = 16 + largo_cab + 1
+    if r0:sub(e, e + 3) == "EXTH" then
+        local p = e + 12
+        for _ = 1, be32(r0, e + 8) do
+            if p + 7 > #r0 then break end
+            local t, l = be32(r0, p), be32(r0, p + 4)
+            if l < 8 then break end
+            ex[t] = ex[t] or r0:sub(p + 8, p + l - 1)
+            p = p + l
+        end
+    end
+    local r = { tipo = "mobi", titulo = limpio(ex[503]), autor = limpio(ex[100]), idioma = limpio(ex[524]), sinopsis = limpio(ex[103]),
+                texto = be32(r0, 5), isbn = limpio(ex[104]) }
+    if r.autor == "KCC" then r.autor = nil end   -- el conversor, no el autor
+    if ex[201] and #ex[201] == 4 then
+        local reg = primera + be32(ex[201], 1)
+        if reg < n then r.portada = { pos[reg], pos[reg + 1] - pos[reg] } end
+    end
+
+    -- Manga: cada pagina es una imagen entera en su registro
+    local comic = ex[123] == "comic"
+    local rtl = ex[527] == "rtl" or ex[525] == "horizontal-rl" or ex[525] == "vertical-rl"
+    if version == 8 and primera < n and (comic or rtl) then
+        local pag, cubierta = {}, ex[201] and #ex[201] == 4 and be32(ex[201], 1)
+        for reg = primera, n - 1 do
+            f:seek("set", pos[reg])
+            local ini = f:read(8) or ""
+            for _, m in ipairs(MIME) do
+                if ini:match(m[1]) then
+                    pag[reg - primera + 1] = { pos[reg], pos[reg + 1] - pos[reg], m[2] }
+                    r.imagenes = (r.imagenes or 0) + 1
+                    break
+                end
+            end
+        end
+        -- Con poco texto por imagen: es un comic aunque no lo diga
+        if (r.imagenes or 0) >= 10 and (comic or be32(r0, 5) / r.imagenes < 1500) then
+            r.tipo, r.al_reves = "comic", rtl
+            r.portada = cubierta and pag[cubierta + 1]
+            if comic and cubierta and cubierta > 0 then
+                r.paginas = {}
+                for i = 1, cubierta do r.paginas[#r.paginas + 1] = pag[i] end
+            else
+                -- El orden esta en el texto: se lee al abrirlo (M.paginas)
+                r.sueltas = { pag = pag, pos = pos, textos = be16(r0, 9), comp = be16(r0, 1),
+                              colas = #r0 >= 244 and largo_cab >= 228 and be16(r0, 243) or 0 }
+            end
+        end
+    end
+    return r
+end
+
+-- Texto comprimido con PalmDOC
+local function palmdoc(d)
+    local o, n, i = {}, 0, 1
+    while i <= #d do
+        local c = d:byte(i); i = i + 1
+        if c == 0 or (c >= 9 and c <= 127) then n = n + 1; o[n] = c
+        elseif c <= 8 then
+            for j = i, math.min(i + c - 1, #d) do n = n + 1; o[n] = d:byte(j) end
+            i = i + c
+        elseif c >= 192 then o[n + 1], o[n + 2] = 32, bit.bxor(c, 128); n = n + 2
+        else
+            local x = c * 256 + (d:byte(i) or 0); i = i + 1
+            local dist, m = bit.band(bit.rshift(x, 3), 2047), x % 8 + 3
+            for _ = 1, m do o[n + 1] = o[n + 1 - dist] or 32; n = n + 1 end
+        end
+    end
+    local t = {}
+    for j = 1, n, 4096 do t[#t + 1] = string.char(unpack(o, j, math.min(j + 4095, n))) end
+    return table.concat(t)
+end
+
+-- Cada registro de texto lleva colas (indices) que no son texto
+local function sin_colas(d, colas)
+    local b = bit.rshift(colas, 1)
+    while b > 0 do
+        if b % 2 == 1 then
+            local k = 0
+            for x = 0, 3 do
+                local c = d:byte(#d - x) or 128
+                k = k + bit.lshift(c % 128, 7 * x)
+                if c >= 128 then break end
+            end
+            d = d:sub(1, math.max(0, #d - k))
+        end
+        b = bit.rshift(b, 1)
+    end
+    if colas % 2 == 1 and #d > 0 then d = d:sub(1, math.max(0, #d - (d:byte(#d) % 4 + 1))) end
+    return d
+end
+
+--- Las paginas de un comic, en orden de lectura
+function M.paginas(ruta)
+    local r = M.ficha(ruta)
+    if r.paginas or not r.sueltas then return r.paginas end
+    local q, trozos = r.sueltas, {}
+    local f = io.open(ruta, "rb")
+    if not f then return nil end
+    pcall(function()
+        for i = 1, q.textos do
+            f:seek("set", q.pos[i])
+            local d = sin_colas(f:read(q.pos[i + 1] - q.pos[i]) or "", q.colas)
+            trozos[i] = q.comp == 2 and palmdoc(d) or q.comp == 1 and d or ""
+        end
+    end)
+    f:close()
+    local res, puestas = {}, {}
+    for id in table.concat(trozos):gmatch("<ima?ge?[^>]-kindle:embed:(%w%w%w%w)") do
+        local n = tonumber(id, 32)
+        if n and q.pag[n] and not puestas[n] then puestas[n] = true; res[#res + 1] = q.pag[n] end
+    end
+    if #res < r.imagenes / 2 then   -- no se entiende el texto: en el orden del fichero
+        res = {}
+        for i = 1, #q.pos do if q.pag[i] then res[#res + 1] = q.pag[i] end end
+    end
+    r.paginas, r.sueltas = res, nil
+    return res
+end
+
+------------------------------------------------------------------
+-- Que es cada fichero (en memoria: la biblioteca lo pregunta mucho)
+------------------------------------------------------------------
+M.EXT = { kfx = true, azw3 = true, azw = true }
+
+function M.es_de_amazon(ruta)
+    local ext = ruta and ruta:match("%.(%w+)$")
+    return ext and M.EXT[ext:lower()] or false
+end
+
+local vistas = {}
+function M.ficha(ruta)
+    local f = io.open(ruta, "rb")
+    if not f then return { tipo = "otro", motivo = "no se puede leer" } end
+    local tam = f:seek("end") or 0
+    local v = vistas[ruta]
+    if v and v.tam == tam then f:close(); return v.ficha end
+    f:seek("set", 0)
+    local ini = f:read(8) or ""
+    local r
+    if ini:sub(1, 7) == "\234DRMION" then
+        r = { tipo = "protegido" }
+    elseif ini:sub(1, 4) == "CONT" then
+        r = ficha_kfx(ruta)
+    else
+        local ok, x = pcall(ficha_mobi, f, tam)
+        r = ok and x or { tipo = "otro", motivo = x }
+    end
+    f:close()
+    vistas[ruta] = { tam = tam, ficha = r }
+    return r
+end
+
+--- Si Engawa puede abrirlo. Lo que no es de Amazon no es cosa nuestra: true.
+function M.se_puede(ruta)
+    if not M.es_de_amazon(ruta) then return true end
+    local t = M.ficha(ruta).tipo
+    return t ~= "protegido" and t ~= "otro"
+end
+
+return M
 --[[--
 Apps de Engawa: catalogo firmado, instalar, quitar y abrir.
 
@@ -657,6 +1084,674 @@ function Cargando.fin()
 end
 
 return Cargando
+--[[
+Clasificacion del catalogo, siempre al dia y sin que nadie tenga que pedirla.
+
+    seccion   "manga" | "libro" | "documento"
+    tema      Fantasía, Videojuegos, Tecnología...  (solo libros)
+
+Tres capas; manda la primera que sepa algo:
+    1. Lo que corrige la persona (engawa/catalogo/mio.json). No lo pisa nadie.
+    2. Internet (engawa/catalogo/red.json): Apple Books, con los generos en
+       castellano, y Open Library si no esta. Se pregunta en un proceso aparte
+       en cuanto hay wifi, por tandas, y se repasa lo que no aparecio.
+    3. Reglas con lo que se sabe del fichero: al instante y sin wifi.
+
+PRIVACIDAD. De los documentos no sale nada. De los libros solo el titulo; el
+autor, solo si lo trae la edicion: en lo que la persona se envia al Kindle, el
+"autor" puede ser su propio nombre.
+]]
+
+local Datos = require("engawa_datos")
+local M = {}
+
+M.FICCION = { "Fantasía", "Ciencia ficción", "Terror", "Misterio y suspense", "Romántica", "Histórica", "Novela" }
+M.NO_FICCION = { "Videojuegos", "Tecnología", "Arte y diseño", "Psicología", "Historia y sociedad", "Ciencia",
+                 "Negocios", "Biografías", "Salud y deporte", "Ensayo" }
+M.SECCIONES = { { "manga", "Manga" }, { "libro", "Libros" }, { "documento", "Documentos" } }
+
+local es_ficcion = {}
+for _, t in ipairs(M.FICCION) do es_ficcion[t] = true end
+function M.es_ficcion(t) return es_ficcion[t] or false end
+
+------------------------------------------------------------------
+-- Palabras
+------------------------------------------------------------------
+local ACENTOS = { ["á"] = "a", ["é"] = "e", ["í"] = "i", ["ó"] = "o", ["ú"] = "u", ["ü"] = "u", ["ñ"] = "n", ["ç"] = "c",
+    ["à"] = "a", ["è"] = "e", ["ì"] = "i", ["ò"] = "o", ["ù"] = "u", ["â"] = "a", ["ê"] = "e", ["ô"] = "o",
+    ["Á"] = "a", ["É"] = "e", ["Í"] = "i", ["Ó"] = "o", ["Ú"] = "u", ["Ü"] = "u", ["Ñ"] = "n", ["Ç"] = "c",
+    ["ä"] = "a", ["ë"] = "e", ["ö"] = "o", ["’"] = "'" }
+-- En minusculas, sin acentos y con un espacio entre palabras (y en los bordes)
+local function plano(s)
+    s = tostring(s or ""):gsub("[\194-\244][\128-\191]*", function(c) return ACENTOS[c] or " " end):lower()
+    return " " .. s:gsub("'", ""):gsub("[^%w]+", " "):gsub("^ ", ""):gsub(" $", "") .. " "
+end
+M.plano = plano
+
+-- Cada tema, por palabras que lo delatan en un genero (de internet)
+local POR_GENERO = {
+    { "Terror", "terror", "horror" },
+    { "Fantasía", "fantasia epica", "fantasy", "fantasia" },
+    { "Ciencia ficción", "ciencia ficcion", "science fiction", "sci fi" },
+    { "Misterio y suspense", "misterio", "suspense", "mystery", "detective", "thriller", "crime", "policiaca", "novela negra", "spy stories", "murder" },
+    { "Histórica", "ficcion historica", "historical fiction", "novela historica" },
+    { "Romántica", "romantica", "romance fiction", "love stories", "romance contemporary" },
+    { "Videojuegos", "video games", "videojuegos", "computer games", "game design", "electronic games" },
+    { "Tecnología", "informatica", "ordenadores", "computers", "computer", "software", "programacion", "programming", "redes", "internet", "engineering", "ingenieria", "systems" },
+    { "Arte y diseño", "dibujo", "drawing", "arte", "art", "diseno", "design", "fotografia", "arquitectura", "music", "musica" },
+    { "Psicología", "psicologia", "psychology", "autoayuda", "self help", "self actualization" },
+    { "Salud y deporte", "salud", "health", "deportes", "sports", "fitness", "nutrition", "cocina", "cooking" },
+    { "Historia y sociedad", "historia", "history", "antropologia", "sociologia", "ciencias sociales", "social science", "politica", "political", "folklore", "filosofia", "philosophy", "religion" },
+    { "Ciencia", "ciencia y naturaleza", "matematicas", "mathematics", "science", "fisica", "physics", "biologia", "biology" },
+    { "Negocios", "negocios", "business", "economics", "gestion", "management", "finanzas" },
+    { "Biografías", "biografias", "biography", "memorias", "memoirs" },
+    { "Novela", "ficcion y literatura", "ficcion", "fiction", "novela", "novel", "literary" },
+    { "Ensayo", "no ficcion", "nonfiction", "non fiction", "ensayo", "essays" },
+}
+
+--- El tema de una lista de generos: el primero cuenta mas que los siguientes
+function M.tema_de_generos(generos)
+    local puntos, mejor = {}, nil
+    for i, g in ipairs(generos or {}) do
+        local p = plano(g)
+        -- "Romance literature" es literatura en lenguas romances
+        if not p:find(" romance literature ", 1, true) then
+            for orden, x in ipairs(POR_GENERO) do
+                for k = 2, #x do
+                    if p:find(" " .. x[k] .. " ", 1, true) then
+                        -- Los generales solo valen si no hay otro mejor
+                        local peso = (x[1] == "Novela" or x[1] == "Ensayo") and 0.1 or 1
+                        if x[1] == "Ciencia ficción" and p:find(" fantasia ", 1, true) then peso = 0.5 end
+                        if x[1] == "Fantasía" and p:find(" ciencia ficcion ", 1, true) then peso = 0.5 end
+                        puntos[x[1]] = (puntos[x[1]] or 0) + peso * (i == 1 and 3 or i <= 3 and 1.5 or 1) - orden * 1e-6
+                        break
+                    end
+                end
+            end
+        end
+    end
+    for t, n in pairs(puntos) do if not mejor or n > puntos[mejor] then mejor = t end end
+    -- Si es ficcion, que no gane un tema de ensayo ("Arte", "Historia")
+    if mejor and puntos["Novela"] and not es_ficcion[mejor] and not puntos["Ensayo"] then
+        local f
+        for t, n in pairs(puntos) do if es_ficcion[t] and t ~= "Novela" and (not f or n > puntos[f]) then f = t end end
+        mejor = f or (puntos[mejor] < 3 and "Novela") or mejor
+    end
+    return mejor
+end
+
+-- Lo que dice el propio titulo, sin wifi. Tambien afina lo de internet: para
+-- las tiendas, un libro de diseno de juegos es "Programacion".
+local POR_TITULO = {
+    { "Videojuegos", "video game", "video games", "videogame", "videogames", "videojuego", "videojuegos", "game design", "game feel",
+      "game designer", "game designers", "game development", "level design", "game", "games", "pixel", "nintendo", "iwata", "playstation", "gamer", "doom", "pico 8", "pixel art" },
+    { "Tecnología", "itil", "software", "programming", "programacion", "python", "javascript", "linux", "kubernetes", "devops",
+      "reliability engineering", "machine learning", "computer", "algorithms", "algoritmos", "docker", "cloud", "sql", "data science" },
+    { "Arte y diseño", "drawing", "dibujo", "dibujar", "draw", "painting", "pintura", "illustration", "ilustracion", "design", "diseno", "typography", "comic art" },
+    { "Psicología", "psychology", "psicologia", "sensitive person", "habits", "habitos", "mind", "mindfulness" },
+    { "Negocios", "business", "negocios", "marketing", "startup", "leadership", "liderazgo" },
+    { "Historia y sociedad", "historia de", "history of", "sociedades", "civilizacion" },
+    { "Salud y deporte", "nutricion", "nutrition", "training", "entrenamiento", "recetas", "cocina" },
+}
+function M.tema_de_titulo(titulo)
+    local p = plano(titulo)
+    for _, x in ipairs(POR_TITULO) do
+        for k = 2, #x do if p:find(" " .. x[k] .. " ", 1, true) then return x[1] end end
+    end
+    return nil
+end
+
+------------------------------------------------------------------
+-- El titulo de verdad, a partir del nombre del fichero
+------------------------------------------------------------------
+--- Titulos del libro, del mas completo al mas corto; el ISBN si viene en el
+-- nombre; y sus primeras palabras, que sirven para buscar pero no para acertar
+function M.titulos(nombre)
+    local s = tostring(nombre):gsub("_", " ")
+    local isbn = s:match("97[89]%d%d%d%d%d%d%d%d%d%d")
+    s = s:gsub("%b()", " "):gsub("%b[]", " "):gsub("%b{}", " ")
+    s = s:gsub("^%s*%w+%.pub[%s%-]+", ""):gsub("%d%d%d%d%d%d%d%d%d%d*%w*", " "):gsub("®", " "):gsub("™", " "):gsub("©", " "):gsub("•", " ")
+    if not s:find(" ") or select(2, s:gsub("%-", "")) >= 3 then s = s:gsub("%-", " ") end
+    s = s:gsub("%s+", " "):gsub("^[%s%-%.,:]+", ""):gsub("[%s%-%.,:]+$", "")
+    -- "Sanderson, Brandon - Elantris"
+    local resto = s:match("^[^,%-]+,[^,%-]+%s%-%s+(.+)$")
+    if resto then s = resto:gsub("^[%s%-%.,:]+", "") end
+    local r, ya = {}, {}
+    local function pon(x)
+        x = x and x:gsub("%s+", " "):gsub("^[%s%-%.,:]+", ""):gsub("[%s%-%.,:]+$", "")
+        local k = x and plano(x)
+        if x and #x >= 2 and not ya[k] then ya[k] = true; r[#r + 1] = x end
+    end
+    pon(s)
+    pon(s:match("^(.-)[:%.]%s"))
+    pon(s:match("^(.-)%s+[Bb]y%s+%u"))
+    pon(s:match("^(.-)%s+%-%s"))
+    -- Nombres pegados con el subtitulo: sus primeras palabras
+    local palabras = {}
+    for w in s:gmatch("%S+") do palabras[#palabras + 1] = w end
+    local cortos = {}
+    if #palabras > 8 then cortos[1] = table.concat(palabras, " ", 1, 6) end
+    if #palabras > 5 then cortos[#cortos + 1] = table.concat(palabras, " ", 1, 4) end
+    return r, isbn, cortos
+end
+
+-- Si `hallado` es el mismo libro que alguno de los titulos: 100 si es igual; si
+-- solo coincide el principio, cuantas palabras (puede ser otro: se compara)
+local function mismo_titulo(titulos, hallado)
+    local base = hallado:gsub("%b()", " ")
+    local h, corto = plano(base), plano(base:match("^(.-)[:%.]%s") or base)
+    for _, t in ipairs(titulos) do
+        local p = plano(t)
+        if p == h or p == corto then return 100 end
+        -- El fichero lleva detras el subtitulo o la edicion
+        local _, n = corto:sub(2, -2):gsub("%S+", "")
+        if n >= 2 and #corto >= 10 and p:sub(1, #corto) == corto then return n end
+    end
+    return nil
+end
+
+local INGLES = { " the ", " of ", " and ", " for ", " how ", " to ", " with ", " by ", " who ", " game ", " your ", " in " }
+function M.parece_ingles(t)
+    local p = plano(t)
+    for _, w in ipairs(INGLES) do if p:find(w, 1, true) then return true end end
+    return false
+end
+
+-- Si comparten algun apellido o nombre de mas de 3 letras
+local function mismo_autor(a, b)
+    if not a or not b then return nil end
+    b = plano(b)
+    for w in plano(a):gmatch("%S+") do if #w > 3 and b:find(" " .. w .. " ", 1, true) then return true end end
+    return false
+end
+
+M.mismo_titulo, M.mismo_autor = mismo_titulo, mismo_autor
+
+local function texto(x) return type(x) == "string" and x ~= "" and x or nil end
+local function tabla(x) return type(x) == "table" and x or {} end
+
+--- El libro en la respuesta de Apple. q = { titulos, autor, fiable }
+function M.elegir_apple(d, q)
+    local mejor
+    for _, x in ipairs(tabla(tabla(d).results)) do
+        local t = texto(x.trackName)
+        local fuerza = t and (q.por_isbn and 100 or mismo_titulo(q.titulos, t))
+        if fuerza then
+            local a = mismo_autor(q.autor, texto(x.artistName))
+            if a or (not q.fiable and a ~= nil) or (a == nil) or q.por_isbn then
+                local g = {}
+                for _, n in ipairs(tabla(x.genres)) do if texto(n) and n ~= "Libros" and n ~= "Books" then g[#g + 1] = n end end
+                if a then fuerza = 100 end      -- es de quien tiene que ser
+                if #g > 0 and (not mejor or fuerza > mejor.fuerza) then
+                    mejor = { fuente = "apple", titulo = t, autor = texto(x.artistName), generos = g,
+                              sinopsis = texto(x.description), fuerza = fuerza,
+                              nota = type(x.averageUserRating) == "number" and x.averageUserRating > 0 and x.averageUserRating or nil,
+                              votos = type(x.userRatingCount) == "number" and x.userRatingCount or nil }
+                end
+            end
+        end
+    end
+    return mejor
+end
+
+function M.elegir_ol(d, q)
+    local mejor
+    for _, x in ipairs(tabla(tabla(d).docs)) do
+        local t = texto(x.title)
+        local autores = {}
+        for _, n in ipairs(tabla(x.author_name)) do if texto(n) then autores[#autores + 1] = n end end
+        local a = mismo_autor(q.autor, table.concat(autores, " "))
+        -- Con el autor correcto vale otro titulo: puede ser el original
+        local fuerza = t and ((q.por_isbn or a) and 100 or not (q.fiable and a == false) and mismo_titulo(q.titulos, t))
+        if fuerza then
+            local g = {}
+            for _, n in ipairs(tabla(x.subject)) do if texto(n) and #g < 25 and not n:find(":") then g[#g + 1] = n end end
+            local nota, votos = x.ratings_average, x.ratings_count
+            if type(nota) ~= "number" or type(votos) ~= "number" or votos < 5 then nota, votos = nil, nil end
+            if (q.solo_nota and nota or not q.solo_nota and #g > 0 and M.tema_de_generos(g)) and (not mejor or fuerza > mejor.fuerza) then
+                mejor = { fuente = "openlibrary", titulo = t, autor = autores[1], generos = g, fuerza = fuerza,
+                          nota = nota, votos = votos }
+            end
+        end
+    end
+    return mejor
+end
+
+------------------------------------------------------------------
+-- Los dos ficheros
+------------------------------------------------------------------
+local function dir() return require("datastorage"):getDataDir() .. "/engawa/catalogo" end
+local memoria = {}
+local function leer(nombre)
+    local lfs = require("libs/libkoreader-lfs")
+    local ruta = dir() .. "/" .. nombre
+    local a = lfs.attributes(ruta)
+    local m = memoria[nombre]
+    if m and m.cuando == (a and a.modification) and m.tam == (a and a.size) then return m.d end
+    local d
+    local f = a and io.open(ruta, "rb")
+    if f then
+        local s = f:read("*a"); f:close()
+        local ok, x = pcall(function() return require("json").decode(s) end)
+        d = ok and type(x) == "table" and x or nil
+    end
+    memoria[nombre] = { cuando = a and a.modification, tam = a and a.size, d = d or {} }
+    return memoria[nombre].d
+end
+local olvidar_titulos
+local function guardar(nombre, d)
+    require("util").makePath(dir())
+    local ruta = dir() .. "/" .. nombre
+    local f = io.open(ruta .. ".tmp", "wb")
+    if not f then return false end
+    f:write(require("json").encode(d)); f:close()
+    memoria[nombre] = nil
+    olvidar_titulos()
+    return os.rename(ruta .. ".tmp", ruta) and true or false
+end
+
+------------------------------------------------------------------
+-- Que es cada obra
+------------------------------------------------------------------
+local PAGINAS_LIBRO = 100    -- un PDF mas corto y sin ISBN es un documento
+local LETRAS_LIBRO = 30000   -- lo mismo para un fichero de texto
+
+--- La clave de una obra: la misma para todos los tomos de una serie
+function M.clave(ruta) return Datos.clave_serie((Datos.desglose(ruta))) end
+
+-- Lo que se sabe del fichero, sin abrirlo entero
+local function datos_de(ruta, props)
+    local Amazon = require("engawa_amazon")
+    local ext = (ruta:match("%.(%w+)$") or ""):lower()
+    local r = { ext = ext }
+    if Amazon.es_de_amazon(ruta) then
+        local f = Amazon.ficha(ruta)
+        r.pdf = f.tipo == "pdf"
+        r.titulo, r.isbn, r.sinopsis = f.titulo, f.isbn, f.sinopsis
+        r.paginas = f.tipo == "pdf" and f.secciones or nil
+        r.letras = f.tipo == "texto" and f.letras or f.tipo == "mobi" and f.texto or nil
+        r.autor, r.fiable = f.autor, f.autor ~= nil and not f.enviado
+    else
+        props = props or {}
+        r.pdf = ext == "pdf"
+        r.paginas = r.pdf and tonumber(props.pages) or nil
+        if r.pdf and not r.paginas then     -- aun sin mirar: por el tamanio
+            r.paginas = (require("libs/libkoreader-lfs").attributes(ruta, "size") or 0) > 8e6 and PAGINAS_LIBRO or nil
+        end
+        r.autor = texto(props.authors) and props.authors:match("^[^\n]+")
+        r.fiable = r.autor ~= nil and not r.pdf
+        if ext == "epub" or ext == "fb2" then r.titulo = texto(props.title) end
+        r.suelto = ext == "txt" or ext == "md" or ext == "html" or ext == "htm" or ext == "docx" or ext == "doc" or ext == "rtf" or ext == "odt"
+    end
+    return r
+end
+
+--- { seccion, tema, origen = "mio" | "red" | "regla", red = {...} }
+function M.de(ruta, props, manga)
+    local clave = M.clave(ruta)
+    local mio, red = tabla(leer("mio.json").obras)[clave], leer("red.json")[clave]
+    local d = datos_de(ruta, props)
+    d.isbn = d.isbn or red and red.isbn
+    if red and red.nada then red = nil end
+    local r = { clave = clave, datos = d, red = red }
+    if mio and mio.seccion then r.seccion, r.origen = mio.seccion, "mio"
+    elseif manga or Datos.es_manga(ruta) then r.seccion = "manga"
+    elseif d.suelto then r.seccion = "documento"
+    elseif red then r.seccion = "libro"      -- tiene ficha en una libreria
+    elseif d.pdf then
+        local isbn = d.isbn or select(2, M.titulos(Datos.nombre_limpio(ruta)))
+        r.seccion = (isbn or (d.paginas or 0) >= PAGINAS_LIBRO) and "libro" or "documento"
+    elseif d.letras and d.letras < LETRAS_LIBRO then r.seccion = "documento"
+    else r.seccion = "libro" end
+    if r.seccion == "libro" then
+        local autores = tabla(leer("mio.json").autores)
+        local a = d.fiable and Datos.clave_serie(d.autor) or red and red.autor and Datos.clave_serie(red.autor)
+        local del_titulo = M.tema_de_titulo(d.titulo or Datos.nombre_limpio(ruta))
+        local de_red = red and M.tema_de_generos(red.generos)
+        if mio and mio.tema then r.tema, r.origen = mio.tema, "mio"
+        elseif a and autores[a] then r.tema, r.origen = autores[a], "mio"
+        elseif de_red and not (del_titulo == "Videojuegos" and not es_ficcion[de_red]) then r.tema, r.origen = de_red, r.origen or "red"
+        else r.tema = del_titulo end
+        r.autor = a
+    end
+    r.origen = r.origen or "regla"
+    if r.seccion ~= "manga" then
+        local n = M.titulos(d.titulo or Datos.nombre_limpio(ruta))[1]
+        r.titulo = r.seccion == "libro" and red and red.titulo:gsub("%s*%b()%s*$", "") or n
+        if red and red.nota then
+            r.nota = { valor = red.nota, de = 5, votos = red.votos, fuente = red.de_nota == "openlibrary" and "Open Library"
+                or red.fuente == "openlibrary" and "Open Library" or "Apple Books" }
+        end
+        r.nombre_autor = red and red.autor or d.fiable and d.autor or nil
+    end
+    return r
+end
+
+-- El titulo para ensenar de un libro o documento; nil en el manga
+local titulos = {}
+olvidar_titulos = function() titulos = {} end
+function M.titulo(ruta)
+    local red = leer("red.json")
+    if titulos.red ~= red then titulos = { red = red } end
+    if titulos[ruta] == nil then
+        local Amazon = require("engawa_amazon")
+        -- De lo que no es de Amazon ya sabe KOReader su titulo
+        titulos[ruta] = Amazon.es_de_amazon(ruta) and M.de(ruta).titulo or false
+    end
+    return titulos[ruta] or nil
+end
+
+--- La seccion que ha puesto la persona, o nil
+function M.mia(ruta)
+    local o = tabla(leer("mio.json").obras)
+    if next(o) == nil then return nil end
+    local x = o[M.clave(ruta)]
+    return x and x.seccion
+end
+
+--- La persona dice lo que es. Vale para toda la obra y nadie lo cambia; el
+-- tema se aprende tambien para los demas libros de ese autor.
+function M.corregir(ruta, seccion, tema, props)
+    local d = leer("mio.json")
+    d.obras, d.autores = tabla(d.obras), tabla(d.autores)
+    local x = M.de(ruta, props)
+    d.obras[x.clave] = { seccion = seccion, tema = seccion == "libro" and tema or nil }
+    if seccion == "libro" and tema and x.autor and x.autor ~= "" then d.autores[x.autor] = tema end
+    return guardar("mio.json", d)
+end
+
+--- Vuelve a lo automatico
+function M.olvidar(ruta)
+    local d = leer("mio.json")
+    d.obras = tabla(d.obras)
+    d.obras[M.clave(ruta)] = nil
+    return guardar("mio.json", d)
+end
+
+--- Los libros, por temas. Un tema con menos de 3 se junta con los suyos.
+-- lista = { {ruta=, tema=, ...} }  ->  { {titulo, {libros}}, ... }
+function M.por_temas(lista)
+    local grupos = {}
+    for _, l in ipairs(lista) do
+        local t = l.tema or "Sin tema"
+        grupos[t] = grupos[t] or {}
+        table.insert(grupos[t], l)
+    end
+    local r, sueltos = {}, { {}, {} }
+    local function familia(temas, i, resto)
+        local puestos = 0
+        for _, t in ipairs(temas) do
+            local g = grupos[t]
+            if g and t ~= resto then
+                if #g >= 3 then r[#r + 1] = { t, g }; puestos = puestos + 1
+                else for _, l in ipairs(g) do table.insert(sueltos[i], l) end end
+            end
+        end
+        for _, l in ipairs(grupos[resto] or {}) do table.insert(sueltos[i], l) end
+        return puestos
+    end
+    local a = familia(M.FICCION, 1, "Novela")
+    if #sueltos[1] > 0 then r[#r + 1] = { a > 0 and "Más novelas" or "Novelas", sueltos[1] } end
+    local b = familia(M.NO_FICCION, 2, "Ensayo")
+    if #sueltos[2] > 0 then r[#r + 1] = { b > 0 and "Más ensayo y divulgación" or "Ensayo y divulgación", sueltos[2] } end
+    if grupos["Sin tema"] then r[#r + 1] = { "Por clasificar", grupos["Sin tema"] } end
+    return r
+end
+
+------------------------------------------------------------------
+-- Internet, siempre en marcha
+------------------------------------------------------------------
+local TANDA = 8                                  -- por proceso: se ve avanzar
+local ESPERA = { 1, 3, 7, 30 }                   -- dias hasta volver a buscar lo que no aparecio
+local PAUSA = 3.2                                -- segundos: Apple admite unas 20 por minuto
+
+--- Lo que falta por preguntar. obras = { {ruta, props, manga, serie} }
+function M.pendientes(obras, ahora)
+    local red, r, ya = leer("red.json"), {}, {}
+    ahora = ahora or os.time()
+    for _, o in ipairs(obras) do
+        local x = M.de(o.ruta, o.props, o.manga)
+        local e = red[x.clave]
+        -- Resulto que llevaba ISBN: ya se puede buscar
+        if e and e.solo_isbn and x.seccion == "libro" then e = nil end
+        local toca = not e or (e.nada and ahora - (e.pedido or 0) > 86400 * ESPERA[math.min(e.veces or 1, #ESPERA)])
+        if toca and not ya[x.clave] and x.clave ~= "" then
+            ya[x.clave] = true
+            if x.seccion == "libro" then
+                local t, isbn, cortos = M.titulos(x.datos.titulo or Datos.nombre_limpio(o.ruta))
+                r[#r + 1] = { clave = x.clave, titulos = t, cortos = cortos, isbn = x.datos.isbn or isbn, veces = e and e.veces,
+                              autor = x.datos.autor, fiable = x.datos.fiable or nil, ruta = x.datos.pdf and o.ruta or nil }
+            elseif x.seccion == "documento" and x.origen ~= "mio" and x.datos.pdf and (x.datos.paginas or 30) >= 30 then
+                -- Solo se mira, aqui mismo, si lleva ISBN: entonces es un libro corto
+                r[#r + 1] = { clave = x.clave, mirar = o.ruta, veces = e and e.veces }
+            end
+        end
+    end
+    return r
+end
+
+local function pedir(url)
+    local http, socket, socketutil = require("socket.http"), require("socket"), require("socketutil")
+    local sink = {}
+    socketutil:set_timeout(10, 30)
+    local code = socket.skip(1, http.request{ url = url, sink = socketutil.table_sink(sink),
+        headers = { ["User-Agent"] = "KOReader", ["Accept"] = "application/json" } })
+    socketutil:reset_timeout()
+    if code ~= 200 then return nil, code end
+    local ok, d = pcall(function() return require("json").decode(table.concat(sink)) end)
+    return ok and type(d) == "table" and d or nil, code
+end
+
+-- El ISBN de las primeras paginas de un PDF. Todo dentro del Kindle.
+function M.isbn_de_texto(s)
+    s = s:gsub("[%s%-]", ""):gsub("\226\128[\144-\149]", "")
+    return s:match("ISBN%D-(97[89]%d%d%d%d%d%d%d%d%d%d)") or s:match("ISBN%D-(%d%d%d%d%d%d%d%d%d[%dXx])")
+end
+local function isbn_de(ruta)
+    local ok, r = pcall(function()
+        local doc = require("document/documentregistry"):openDocument(ruta)
+        if not doc or not doc._document or not doc._document.openPage then return nil end
+        local t = {}
+        for n = 1, math.min(10, doc:getPageCount()) do
+            local pag = doc._document:openPage(n)
+            for _, linea in ipairs(pag:getPageText() or {}) do
+                for _, w in ipairs(linea) do t[#t + 1] = w.word or "" end
+            end
+            pag:close()
+        end
+        return M.isbn_de_texto(table.concat(t))
+    end)
+    return ok and r or nil
+end
+
+local OL = "https://openlibrary.org/search.json?fields=title,author_name,subject,ratings_average,ratings_count&limit="
+
+-- Si la tienda no trae valoracion, la de Open Library
+local function con_nota(r, dormir)
+    if r.nota or not r.titulo then return r end
+    local enc = require("util").urlEncode
+    local d = pedir(OL .. "3&title=" .. enc((r.titulo:gsub("%s*%b()", ""):gsub(":.*", ""))) .. (r.autor and "&author=" .. enc((r.autor:gsub("[,&].*", ""))) or ""))
+    dormir(1)
+    local x = d and M.elegir_ol(d, { titulos = { r.titulo }, autor = r.autor, fiable = r.autor ~= nil, solo_nota = true })
+    if x then r.nota, r.votos, r.de_nota = x.nota, x.votos, "openlibrary" end
+    return r
+end
+
+-- Un libro: primero Apple; si no, Open Library. nil si no hay red.
+local function buscar(q, dormir)
+    local enc = require("util").urlEncode
+    local contesto = false
+    local function apple(url)
+        local d, code = pedir(url)
+        dormir(PAUSA)
+        if d then contesto = true elseif code == 403 or code == 429 then error("limite") end
+        return d and M.elegir_apple(d, q)
+    end
+    local base = "https://itunes.apple.com/"
+    local autor = q.fiable and q.autor or nil
+    if q.isbn then
+        q.por_isbn = true
+        local r = apple(base .. "lookup?country=es&isbn=" .. q.isbn)
+        if not r then
+            local d = pedir(OL .. "1&isbn=" .. q.isbn)
+            dormir(1)
+            r = d and M.elegir_ol(d, q)
+        end
+        q.por_isbn = nil
+        if r then return r end
+    end
+    local preguntas, mejor = {}, nil
+    for _, l in ipairs{ q.titulos, q.cortos or {} } do for _, t in ipairs(l) do preguntas[#preguntas + 1] = t end end
+    for i, t in ipairs(preguntas) do
+        if i > 4 then break end
+        local r = apple(base .. "search?country=es&media=ebook&limit=10&term=" .. enc(t .. (autor and " " .. autor or "")))
+        if r and (not mejor or r.fuerza > mejor.fuerza) then mejor = r end
+        if mejor and mejor.fuerza == 100 then return mejor end
+    end
+    for i, t in ipairs(preguntas) do
+        if i > 4 then break end
+        local d = pedir(OL .. "5&title=" .. enc(t)
+            .. (autor and "&author=" .. enc(autor) or ""))
+        dormir(1)
+        if d then contesto = true end
+        local r = d and M.elegir_ol(d, q)
+        if r and (not mejor or r.fuerza > mejor.fuerza) then mejor = r end
+        if mejor and mejor.fuerza == 100 then return mejor end
+    end
+    if mejor then return mejor end
+    if q.ruta and not q.isbn then
+        q.isbn = isbn_de(q.ruta)
+        if q.isbn then
+            q.titulos, q.cortos = {}, nil
+            local r = buscar(q, dormir)
+            if r then r.isbn = q.isbn; return r end
+            return { nada = true, isbn = q.isbn }
+        end
+    end
+    return contesto and { nada = true } or nil
+end
+M.buscar = buscar
+
+-- En el proceso hijo: una tanda, guardando tras cada libro
+function M.tanda(lista, dormir)
+    dormir = dormir or require("socket").sleep
+    for _, q in ipairs(lista) do
+        local r
+        if q.mirar then
+            r = { nada = true, isbn = isbn_de(q.mirar), solo_isbn = true }
+        else
+            local ok, x = pcall(buscar, q, dormir)
+            if ok and x and not x.nada then
+                local bien, y = pcall(con_nota, x, dormir)
+                x = bien and y or x
+            end
+            if not ok and tostring(x):find("limite") then return end   -- se sigue otro rato
+            r = ok and x or nil
+            if not ok then io.stderr:write("[engawa] catalogo: " .. tostring(x) .. "\n") end
+        end
+        if r then
+            local red = leer("red.json")
+            r.pedido = os.time()
+            r.isbn, r.fuerza = r.isbn or q.isbn, nil
+            if r.nada then r.veces = (q.veces or 0) + 1 end
+            red[q.clave] = r
+            guardar("red.json", red)
+        end
+    end
+end
+
+local corriendo, fallos = false, 0
+--- Se llama cuando hay algo que mirar o vuelve la wifi. al_cambiar() cuando
+-- llega algo nuevo. Sigue solo, tanda a tanda, hasta que no queda nada.
+function M.al_dia(obras, al_cambiar)
+    if corriendo then return end
+    local NetworkMgr = require("ui/network/manager")
+    if not (NetworkMgr:isWifiOn() and NetworkMgr:isConnected()) then return end
+    if require("apps/reader/readerui").instance then return end   -- leyendo, nada en segundo plano
+    local falta = M.pendientes(obras())
+    if #falta == 0 then return end
+    local lista = {}
+    for i = 1, math.min(TANDA, #falta) do lista[i] = falta[i] end
+    local ffiutil, UIManager = require("ffi/util"), require("ui/uimanager")
+    local antes = #falta
+    local pid = ffiutil.runInSubProcess(function()
+        local ok, err = pcall(M.tanda, lista)
+        if not ok then io.stderr:write("[engawa] catalogo: " .. tostring(err) .. "\n") end
+    end)
+    if not pid then return end
+    corriendo = true
+    local inicio = os.time()
+    local function mirar()
+        local hecho = ffiutil.isSubProcessDone(pid)
+        if not hecho and os.time() - inicio < 300 then return UIManager:scheduleIn(2, mirar) end
+        if not hecho then ffiutil.terminateSubProcess(pid) end
+        corriendo = false
+        memoria["red.json"] = nil
+        local quedan = #M.pendientes(obras())
+        require("logger").info("[engawa] catalogo: quedan", quedan, "de", antes)
+        if quedan < antes then
+            fallos = 0
+            al_cambiar()
+            if quedan > 0 then UIManager:scheduleIn(2, function() M.al_dia(obras, al_cambiar) end) end
+        elseif fallos < 3 then       -- sin red de verdad o limite: mas tarde
+            fallos = fallos + 1
+            UIManager:scheduleIn(300, function() M.al_dia(obras, al_cambiar) end)
+        end
+    end
+    UIManager:scheduleIn(2, mirar)
+end
+
+return M
+--[[
+Corregir la clasificacion con un par de toques, sin teclado: que es y, si es
+un libro, de que tema. Lo que se elige aqui manda para siempre (engawa_catalogo).
+]]
+
+local P = require("engawa_piezas")
+local Datos = require("engawa_datos")
+local Catalogo = require("engawa_catalogo")
+local M = {}
+
+local function aplicar(ruta, fuentes, seccion, tema, al_acabar)
+    local c = fuentes.clase(ruta)
+    Catalogo.corregir(ruta, seccion, tema, c and c.datos and { authors = c.datos.autor } or nil)
+    if fuentes.clases_nuevas then fuentes.clases_nuevas() end
+    al_acabar()
+end
+
+local function temas(ruta, fuentes, al_acabar)
+    local c = fuentes.clase(ruta)
+    local function lista(l)
+        local g = {}
+        for _, t in ipairs(l) do
+            g[#g + 1] = { t, function() aplicar(ruta, fuentes, "libro", t, al_acabar) end, c.tema == t }
+        end
+        return g
+    end
+    P.menu{ titulo = "Tema", grupos = { lista(Catalogo.FICCION), lista(Catalogo.NO_FICCION) } }
+end
+
+function M.menu(ruta, fuentes, al_acabar)
+    local c = fuentes.clase(ruta)
+    local seccion = Datos.es_manga(ruta) and "manga" or c.seccion
+    local g = {
+        { "Manga", function() aplicar(ruta, fuentes, "manga", nil, al_acabar) end, seccion == "manga" },
+        { c.tema and seccion == "libro" and ("Libro · %s"):format(c.tema) or "Libro…",
+          function() temas(ruta, fuentes, al_acabar) end, seccion == "libro" },
+        { "Documento", function() aplicar(ruta, fuentes, "documento", nil, al_acabar) end, seccion == "documento" },
+    }
+    local grupos = { g }
+    if c.origen == "mio" then
+        grupos[2] = { { "Volver a la automática", function()
+            Catalogo.olvidar(ruta)
+            if fuentes.clases_nuevas then fuentes.clases_nuevas() end
+            al_acabar()
+        end, false } }
+    end
+    P.menu{ titulo = Datos.titulo_de_fichero(ruta), grupos = grupos }
+end
+
+return M
 --[[--
 Enlace con Claude a traves del PC de casa (servidor/engawa_claude.py).
 
@@ -943,6 +2038,253 @@ function M.entregar(maqueta, al_terminar)
 end
 
 return M
+--[[
+Cuanto cuesta una obra en papel en Espana y donde comprarla.
+
+Los precios son de Agapea (https://www.agapea.com), libreria espanola que
+permite consultar su buscador con 5 segundos entre peticiones (robots.txt).
+Se pregunta al abrir la ficha, en un proceso aparte, solo por esa obra, y se
+guarda unos dias en engawa/compra/<clave>.json. Se manda el titulo y, si es el
+de la edicion, el autor. De los documentos no se pregunta nada.
+
+Engawa no compra ni pide datos: ensena un codigo QR con la pagina del libro.
+]]
+
+local Datos = require("engawa_datos")
+local Catalogo = require("engawa_catalogo")
+local M = {}
+
+M.TIENDA = "Agapea"
+local WEB = "https://www.agapea.com"
+local DIAS, DIAS_NADA = 3, 14
+local ESPERA = 5.2
+
+local plano = Catalogo.plano
+
+local function dir() return require("datastorage"):getDataDir() .. "/engawa/compra" end
+local function fichero(clave) return dir() .. "/" .. clave .. ".json" end
+
+--- { ediciones = { {titulo, autor, editorial, precio, valor, entrega, url}, ... }, pedido } o nil
+function M.leer(clave)
+    local f = io.open(fichero(clave), "rb")
+    if not f then return nil end
+    local s = f:read("*a"); f:close()
+    local ok, d = pcall(function() return require("json").decode(s) end)
+    return ok and type(d) == "table" and type(d.ediciones) == "table" and d or nil
+end
+
+------------------------------------------------------------------
+-- La pagina de resultados
+------------------------------------------------------------------
+local ENT = { aacute = "á", eacute = "é", iacute = "í", oacute = "ó", uacute = "ú", ntilde = "ñ", uuml = "ü", ccedil = "ç",
+    Aacute = "Á", Eacute = "É", Iacute = "Í", Oacute = "Ó", Uacute = "Ú", Ntilde = "Ñ", Uuml = "Ü", agrave = "à", egrave = "è",
+    ordm = "º", ordf = "ª", euro = "€", amp = "&", quot = '"', lt = "<", gt = ">", nbsp = " ", iexcl = "¡", iquest = "¿",
+    laquo = "«", raquo = "»", middot = "·", rsquo = "’", lsquo = "‘", ndash = "–", mdash = "—", hellip = "…" }
+local function limpio(s)
+    s = s:gsub("<[^>]+>", ""):gsub("&(%a+);", function(n) return ENT[n] end)
+    s = s:gsub("&#(%d+);", function(n) n = tonumber(n); return n and n < 128 and string.char(n) or " " end)
+    return (s:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""))
+end
+
+--- Los libros de una pagina del buscador de Agapea
+function M.resultados(html)
+    local r = {}
+    local p = html:find('<li class=" resumen-mini">', 1, true)
+    while p do
+        local q = html:find('<li class=" resumen-mini">', p + 10, true)
+        local b = html:sub(p, (q or p + 6000) - 1)
+        local url, titulo = b:match('<h4><a href="(/[^"]+)"[^>]*>(.-)</a>')
+        local precio = b:match('class="precio">.-</s></span>%s*([%d%.,]+)%s*€') or b:match('class="precio">%s*([%d%.,]+)%s*€')
+            or b:match('class="precio">.-([%d%.,]+)&euro;')
+        if url and precio then
+            local e = { titulo = limpio(titulo), url = WEB .. url, precio = precio .. " €",
+                        valor = tonumber((precio:gsub("%.", ""):gsub(",", "."))), isbn = url:match("%-(%d+)%-i%.htm") }
+            local n = 0
+            local datos = b:match("</h4>%s*<ul>(.-)</ul>") or ""
+            for li in datos:gmatch("<li>(.-)</li>") do
+                local t = limpio(li)
+                n = n + 1
+                if n == 1 then e.autor = t
+                elseif t:find("^Entrega:") then e.entrega = t:gsub("^Entrega:%s*", "")
+                elseif t:find("^%d+ página") then e.paginas = t
+                elseif not e.editorial and #t < 60 then e.editorial = t end
+            end
+            if e.valor then r[#r + 1] = e end
+        end
+        p = q
+    end
+    return r
+end
+
+-- Tomo `n` de la serie, y no un recopilatorio o un libro sobre ella
+local function es_el_tomo(titulo, serie, n)
+    local t, s = plano(titulo), plano(serie)
+    if t:sub(1, #s) ~= s then return false end
+    local resto = t:sub(#s + 1)
+    local num = resto:match("^%a*%s*0*(%d+) ") or resto:match("^0*(%d+) ")
+    return tonumber(num) == n
+end
+
+--- Las ediciones que valen, la mejor primero. q = { titulos, autor, serie, tomo }
+function M.elegir(lista, q)
+    local r = {}
+    for _, e in ipairs(lista) do
+        local vale
+        if q.serie then vale = es_el_tomo(e.titulo, q.serie, q.tomo or 1)
+        else
+            vale = Catalogo.mismo_titulo(q.titulos, e.titulo) == 100
+            if vale and q.autor and Catalogo.mismo_autor(q.autor, e.autor) == false then vale = false end
+        end
+        if vale then
+            -- Primero lo que esta a la venta y editado en Espana; luego, lo mas barato
+            local es = e.isbn and (e.isbn:find("^97884") or e.isbn:find("^97913") or e.isbn:find("^848"))
+            e.fuera = not (es or q.ingles) or nil
+            e.orden = (e.entrega and 0 or 1000) + ((es or q.ingles) and 0 or 500) + math.min(400, e.valor)
+            r[#r + 1] = e
+        end
+    end
+    table.sort(r, function(a, b) return a.orden < b.orden end)
+    for i = #r, 1, -1 do
+        r[i].orden = nil
+        if i > 4 or (not r[i].entrega and r[1].entrega) or (r[i].fuera and not r[1].fuera) then table.remove(r, i) end
+    end
+    return r
+end
+
+------------------------------------------------------------------
+-- Preguntar
+------------------------------------------------------------------
+local function descargar(q)
+    local http, socket, socketutil = require("socket.http"), require("socket"), require("socketutil")
+    local texto = q.serie and ("%s %d"):format(q.serie, q.tomo or 1)
+        or q.titulos[1] .. (q.autor and " " .. q.autor:gsub(",.*", ""):gsub(" [&y] .*", "") or "")
+    local sink = {}
+    socketutil:set_timeout(15, 40)
+    local code = socket.skip(1, http.request{
+        url = WEB .. "/buscar/buscador.php?texto=" .. require("util").urlEncode(texto),
+        headers = { ["User-Agent"] = "KOReader" }, sink = socketutil.table_sink(sink) })
+    socketutil:reset_timeout()
+    if code ~= 200 then return end
+    local d = { ediciones = M.elegir(M.resultados(table.concat(sink)), q), pedido = os.time() }
+    require("util").makePath(dir())
+    local f = io.open(fichero(q.clave) .. ".tmp", "wb")
+    if not f then return end
+    f:write(require("json").encode(d)); f:close()
+    os.rename(fichero(q.clave) .. ".tmp", fichero(q.clave))
+end
+
+local ultima, pidiendo = 0, {}
+--- Pide el precio si no se sabe o ya es viejo. al_llegar() cuando este.
+function M.pedir(q, al_llegar)
+    if pidiendo[q.clave] then return end
+    local d = M.leer(q.clave)
+    if d and os.time() - (d.pedido or 0) < 86400 * (#d.ediciones > 0 and DIAS or DIAS_NADA) then return end
+    local NetworkMgr = require("ui/network/manager")
+    if not (NetworkMgr:isWifiOn() and NetworkMgr:isConnected()) then return end
+    local ffiutil, UIManager = require("ffi/util"), require("ui/uimanager")
+    -- Nunca mas de una cada 5 segundos, aunque se pasen fichas deprisa
+    local falta = math.max(0, ultima + ESPERA - os.time())
+    if falta > 30 then return end
+    ultima = os.time() + falta
+    pidiendo[q.clave] = true
+    UIManager:scheduleIn(falta, function()
+        local pid = ffiutil.runInSubProcess(function()
+            local ok, err = pcall(descargar, q)
+            if not ok then io.stderr:write("[engawa] compra: " .. tostring(err) .. "\n") end
+        end)
+        if not pid then pidiendo[q.clave] = nil return end
+        local inicio = os.time()
+        local function mirar()
+            local hecho = ffiutil.isSubProcessDone(pid)
+            if not hecho and os.time() - inicio < 60 then return UIManager:scheduleIn(0.5, mirar) end
+            if not hecho then ffiutil.terminateSubProcess(pid) end
+            pidiendo[q.clave] = nil
+            if M.leer(q.clave) then al_llegar() end
+        end
+        UIManager:scheduleIn(0.5, mirar)
+    end)
+end
+
+------------------------------------------------------------------
+-- La tarjeta de compra
+------------------------------------------------------------------
+function M.mostrar(clave, titulo)
+    local d = M.leer(clave)
+    if not d or #d.ediciones == 0 then return end
+    local P = require("engawa_piezas")
+    local S, cara = P.S, P.cara
+    local Blitbuffer = require("ffi/blitbuffer")
+    local Device = require("device")
+    local Geom, GestureRange = require("ui/geometry"), require("ui/gesturerange")
+    local UIManager = require("ui/uimanager")
+    local w = function(n) return require("ui/widget/" .. n) end
+    local TextWidget, TextBoxWidget = w("textwidget"), w("textboxwidget")
+    local VerticalGroup, HorizontalGroup = w("verticalgroup"), w("horizontalgroup")
+    local VerticalSpan, HorizontalSpan = w("verticalspan"), w("horizontalspan")
+    local FrameContainer, LeftContainer = w("container/framecontainer"), w("container/leftcontainer")
+    local CenterContainer, InputContainer = w("container/centercontainer"), w("container/inputcontainer")
+    local W, H = Device.screen:getWidth(), Device.screen:getHeight()
+    local ancho = math.min(W - 2 * P.MARGEN, S(552))
+    local lado, pad = S(150), S(20)
+    local elegida = 1
+    local t = InputContainer:new{ name = "engawa_compra", modal = true }
+    t.dimen = Geom:new{ x = 0, y = 0, w = W, h = H }
+    t.key_events = { Cerrar = { { Device.input.group.Back } } }
+    t.ges_events = { Fuera = { GestureRange:new{ ges = "tap", range = t.dimen } } }
+    local function linea(s, tam, max, gris, letra)
+        return TextWidget:new{ text = s, face = cara(letra or P.LETRA, tam), max_width = max, padding = 0,
+                               fgcolor = gris and P.GRIS_TEXTO or P.NEGRO }
+    end
+    local function montar()
+        local col = ancho - 2 * pad - lado - S(20)
+        local filas = VerticalGroup:new{ align = "left" }
+        for i, e in ipairs(d.ediciones) do
+            local datos = {}
+            for _, x in ipairs{ e.entrega and "Entrega: " .. e.entrega or false, e.editorial or false } do if x then datos[#datos + 1] = x end end
+            local precio = linea(e.precio, P.CUERPO, nil, false, P.LETRA_NEGRITA)
+            local tam = precio:getSize().w
+            local alto = S(56)
+            local aire = S(10)
+            table.insert(filas, P.Toque:new{ ancho = col, alto = alto, al_tocar = function()
+                elegida = i; montar(); UIManager:setDirty(t, function() return "ui", t.zona end) end,
+                FrameContainer:new{ bordersize = i == elegida and P.BORDE or 0, radius = S(12), margin = 0, padding = 0,
+                    background = P.BLANCO,
+                    HorizontalGroup:new{ align = "center", HorizontalSpan:new{ width = aire },
+                        LeftContainer:new{ dimen = Geom:new{ w = col - tam - 3 * aire, h = alto - 2 * P.BORDE },
+                            VerticalGroup:new{ align = "left", linea(e.titulo, P.APOYO, col - tam - 3 * aire, false, P.LETRA_NEGRITA),
+                                VerticalSpan:new{ width = S(3) }, linea(table.concat(datos, " · "), P.NOTA, col - tam - 3 * aire, true) } },
+                        HorizontalSpan:new{ width = aire - P.BORDE }, precio, HorizontalSpan:new{ width = aire - P.BORDE } } } })
+            table.insert(filas, VerticalSpan:new{ width = S(4) })
+        end
+        local e = d.ediciones[elegida]
+        local qr = w("qrwidget"):new{ text = e.url, width = lado, height = lado }
+        local derecha = VerticalGroup:new{ align = "center", qr, VerticalSpan:new{ width = S(8) },
+            TextBoxWidget:new{ text = "Escanéalo con el móvil para verlo en " .. M.TIENDA, face = cara(P.LETRA, P.NOTA),
+                               width = lado, alignment = "center" } }
+        t.hoja = FrameContainer:new{ bordersize = P.BORDE, color = P.NEGRO, background = P.BLANCO, radius = S(18), margin = 0, padding = pad,
+            VerticalGroup:new{ align = "left",
+                linea("Comprar en papel", P.SECCION, ancho - 2 * pad, false, P.LETRA_TITULAR), VerticalSpan:new{ width = S(4) },
+                linea(titulo, P.APOYO, ancho - 2 * pad, true), VerticalSpan:new{ width = S(14) },
+                HorizontalGroup:new{ align = "top",
+                    LeftContainer:new{ dimen = Geom:new{ w = col, h = filas:getSize().h }, filas },
+                    HorizontalSpan:new{ width = S(20) }, derecha },
+                VerticalSpan:new{ width = S(10) },
+                linea(("Precio en %s el %s. Puede haber cambiado."):format(M.TIENDA, os.date("%d/%m/%Y", d.pedido)), P.NOTA, ancho - 2 * pad, true) } }
+        t[1] = t.hoja
+        local tam = t.hoja:getSize()
+        t.zona = Geom:new{ x = math.floor((W - tam.w) / 2), y = math.floor((H - tam.h) / 2), w = tam.w, h = tam.h }
+    end
+    montar()
+    function t:paintTo(bb) self.hoja:paintTo(bb, self.zona.x, self.zona.y) end
+    function t:getSize() return self.dimen end
+    function t:onShow() UIManager:setDirty(self, function() return "ui", self.zona end) return true end
+    function t:onCerrar() UIManager:close(self, "ui", self.zona) return true end
+    function t:onFuera(_, ges) if not self.zona:contains(ges.pos) then self:onCerrar() end return true end
+    UIManager:show(t)
+    return t
+end
+
+return M
 --[[--
 Datos de la pantalla de inicio: que libros van en cada fila.
 
@@ -981,11 +2323,29 @@ local function recortar(s)
     return (s:gsub("%s+", " "):gsub("^[%s%-_.,:]+", ""):gsub("[%s%-_.,:#]+$", ""))
 end
 
+-- Nombres puestos a mano a series que el fichero no dice ("Vol. 31.azw3" es
+-- "Vol", 31): { vol = "One Piece" }, con la clave de lo que se lee en el nombre
+M.series = {}
+
+-- Lo que el fichero lleva dentro, si se sabe (lo pone main.lua)
+M.es_comic = function() return false end
+
+-- Lo que la persona ha dicho que es: "manga", "libro", "documento" o nil
+M.seccion_mia = function() return nil end
+
+M.recortar = recortar
+
 -- Separa el nombre de un fichero en serie y numero de tomo, quitando las
 -- etiquetas de grupo, anio, calidad... entre parentesis o corchetes.
 --   "One Piece v041 (2010) (Digital) (1r0n) [reCBZ].epub" -> "One Piece", 41
 --   "Berserk_Vol_02.cbz" -> "Berserk", 2   "Akira 1.cbz" -> "Akira", 1
 function M.desglose(ruta)
+    local serie, tomo = M.desglose_de_nombre(ruta)
+    return M.series[M.clave_serie(serie)] or serie, tomo
+end
+
+-- El nombre del fichero sin la extension ni lo que le pone Amazon
+function M.nombre_limpio(ruta)
     local n = nombre_de(ruta):gsub("%.[^.]+$", "")
     -- Descargas de Amazon: "Titulo_EC2C83783F0D...", "Titulo.pdf_DRHDP2...", "_sample"
     n = n:gsub("_sample$", "")
@@ -993,7 +2353,11 @@ function M.desglose(ruta)
         if #t >= 10 and t:upper() == t and t:find("%d") then return "" end
     end)
     n = n:gsub("%.pdf$", "")
-    n = n:gsub("_", " ")
+    return (n:gsub("_", " "))
+end
+
+function M.desglose_de_nombre(ruta)
+    local n = M.nombre_limpio(ruta)
     n = n:gsub("%b()", " "):gsub("%b[]", " "):gsub("%b{}", " ")
     n = recortar(n)
     local l = n:lower()
@@ -1005,8 +2369,10 @@ function M.desglose(ruta)
     }
     for _, p in ipairs(patrones) do
         local a, num = l:match(p)
-        if a and num and #a > 0 then
-            return recortar(n:sub(1, #a)), tonumber(num)
+        num = tonumber(num)
+        -- "Dieta mayo 2025" no es el tomo 2025
+        if a and num and #a > 0 and not (num >= 1900 and num <= 2100) then
+            return recortar(n:sub(1, #a)), num
         end
     end
     return n, nil
@@ -1024,13 +2390,24 @@ function M.clave_de_fichero(ruta)
 end
 
 -- Version corta para el pie de las portadas: "One Piece · 41"
+-- El titulo de verdad de un libro, si se sabe (lo pone main.lua)
+M.titulo_mejor = function() return nil end
+
+function M.titulo_de_obra(ruta)
+    return M.titulo_mejor(ruta) or (M.desglose(ruta))
+end
+
 function M.titulo_corto(ruta)
+    local mejor = M.titulo_mejor(ruta)
+    if mejor then return mejor end
     local serie, tomo = M.desglose(ruta)
     if tomo then return string.format("%s · %d", serie, tomo) end
     return serie
 end
 
 function M.titulo_de_fichero(ruta)
+    local mejor = M.titulo_mejor(ruta)
+    if mejor then return mejor end
     local serie, tomo = M.desglose(ruta)
     if tomo then return string.format("%s · Tomo %d", serie, tomo) end
     return serie
@@ -1093,16 +2470,18 @@ local function libros_de(f, carpeta, cache)
 end
 
 --- Para cada serie que estas leyendo, el siguiente tomo sin empezar.
--- Una serie es una carpeta. Se mira el ultimo tomo que has abierto de
+-- Una serie son los ficheros de una carpeta con el mismo nombre. Se mira el ultimo tomo que has abierto de
 -- ella y se busca el primero sin abrir que va detras.
 -- Si la serie tiene un tomo a medias, ya sale en "Seguir leyendo" y aqui no.
 function M.siguientes_en_series(f, max)
     local res, vistas, cache = {}, {}, {}
     for _, e in ipairs(f.historial()) do
-        local carpeta = carpeta_de(e.file)
-        if not vistas[carpeta] and f.existe(e.file) then
-            vistas[carpeta] = true
-            local tomos = libros_de(f, carpeta, cache)
+        local carpeta, clave = carpeta_de(e.file), M.clave_de_fichero(e.file)
+        if not vistas[carpeta .. "|" .. clave] and f.existe(e.file) then
+            vistas[carpeta .. "|" .. clave] = true
+            -- Las descargas de Amazon van todas en la misma carpeta: solo los suyos
+            local tomos, todos = {}, libros_de(f, carpeta, cache)
+            for _, r in ipairs(todos) do if M.clave_de_fichero(r) == clave then tomos[#tomos + 1] = r end end
             local hay_a_medias, ultimo_leido = false, nil
             for idx, ruta in ipairs(tomos) do
                 local i = f.info(ruta)
@@ -1113,7 +2492,7 @@ function M.siguientes_en_series(f, max)
                 for idx = ultimo_leido + 1, #tomos do
                     local i = f.info(tomos[idx])
                     if sin_abrir(i) then
-                        res[#res + 1] = { ruta = tomos[idx], info = i, serie = nombre_de(carpeta),
+                        res[#res + 1] = { ruta = tomos[idx], info = i, serie = #tomos == #todos and nombre_de(carpeta) or (M.desglose(e.file)),
                                           numero = idx, total = #tomos }
                         break
                     end
@@ -1207,8 +2586,11 @@ local EXT_COMIC = { cbz = true, cbr = true, cb7 = true, cbt = true }
 
 --- Manga o comic: por la extension o porque esta en una carpeta de manga.
 function M.es_manga(ruta)
+    local mia = M.seccion_mia(ruta)
+    if mia then return mia == "manga" end
     local ext = (ruta:match("%.(%w+)$") or ""):lower()
-    if EXT_COMIC[ext] then return true end
+    if EXT_COMIC[ext] or M.es_comic(ruta) then return true end
+    if M.series[M.clave_serie((M.desglose_de_nombre(ruta)))] then return true end
     local l = ruta:lower()
     return l:find("/manga[^/]*/") ~= nil or l:find("/comics?/") ~= nil
         or l:find("/c[oó]mics?/") ~= nil or l:find("%[recbz%]") ~= nil
@@ -1278,7 +2660,9 @@ function M.agrupar(f, raiz)
         local idx = a_medias
         if not idx and ultimo then
             for j = ultimo + 1, #s.tomos do
-                if sin_abrir(s.tomos[j].info) then idx = j break end
+                -- El mismo tomo en otro formato no es el siguiente
+                local repetido = s.tomos[j].tomo and s.tomos[j].tomo == s.tomos[ultimo].tomo
+                if sin_abrir(s.tomos[j].info) and not repetido then idx = j break end
             end
             idx = idx or ultimo
         end
@@ -1311,10 +2695,11 @@ function M.despues_de(f, raiz, ruta, max, parecido)
         for idx, t in ipairs(s.tomos) do
             if t.ruta == ruta then
                 suya = s
-                local n = 0
+                local n, puesto = 0, t.tomo
                 for j = idx + 1, #s.tomos do
-                    if n < 3 and not terminado(s.tomos[j].info) then
+                    if n < 3 and not terminado(s.tomos[j].info) and not (puesto and s.tomos[j].tomo == puesto) then
                         n = n + 1
+                        puesto = s.tomos[j].tomo
                         poner(s.tomos[j], n == 1 and "Siguiente tomo" or "Después", s)
                     end
                 end
@@ -1343,7 +2728,7 @@ function M.despues_de(f, raiz, ruta, max, parecido)
         if s ~= suya then apuntar(s.tomos[s.siguiente], s, s.clave, true) end
     end
     for _, l in ipairs(libros) do
-        if l.ruta ~= ruta then apuntar(l, nil, M.clave_de_fichero(l.ruta), false) end
+        if l.ruta ~= ruta and not (f.clase and f.clase(l.ruta).seccion == "documento") then apuntar(l, nil, M.clave_de_fichero(l.ruta), false) end
     end
     table.sort(otras, function(a, b)
         if a.grupo ~= b.grupo then return a.grupo < b.grupo end
@@ -1358,8 +2743,25 @@ end
 
 --- Datos de la vista Biblioteca: destacados (novedades de manga y de
 -- libros, alternadas) y filas tipo Google TV.
-function M.biblioteca(f, raiz)
-    local mangas, libros, todos = M.agrupar(f, raiz)
+-- `seccion`: "todo", "manga", "libro" o "documento" (ver engawa_catalogo)
+function M.biblioteca(f, raiz, seccion)
+    seccion = seccion or "todo"
+    local series, libros, todos = M.agrupar(f, raiz)
+    -- Los tomos de una serie que no es manga son libros
+    local mangas, documentos = {}, {}
+    for _, s in ipairs(series) do
+        if s.manga or not f.clase then mangas[#mangas + 1] = s
+        else for _, t in ipairs(s.tomos) do libros[#libros + 1] = t end end
+    end
+    if f.clase then
+        local quedan = {}
+        for _, l in ipairs(libros) do
+            local c = f.clase(l.ruta)
+            l.tema, l.paginas = c.tema, c.datos and c.datos.paginas
+            if c.seccion == "documento" then documentos[#documentos + 1] = l else quedan[#quedan + 1] = l end
+        end
+        libros = quedan
+    end
 
     local function reciente(a, b)
         local ra, rb = math.max(a.abierto or 0, a.mtime or 0), math.max(b.abierto or 0, b.mtime or 0)
@@ -1372,10 +2774,18 @@ function M.biblioteca(f, raiz)
         l.titulo = l.titulo or M.titulo_de_fichero(l.ruta)
     end
     table.sort(libros, reciente)
+    for _, l in ipairs(documentos) do
+        l.info = l.info or f.info(l.ruta)
+        l.titulo = M.titulo_mejor(l.ruta) or M.recortar(M.nombre_limpio(l.ruta))
+    end
+    table.sort(documentos, reciente)
+    if seccion == "documento" then
+        return {}, #documentos > 0 and { { id = "b_documentos", documentos = documentos, libros = {} } } or {}
+    end
 
     local filas = {}
     -- Fila de series: una tarjeta por serie, abre el tomo que toca
-    if #mangas > 0 then
+    if #mangas > 0 and seccion ~= "libro" then
         local tarjetas = {}
         for _, s in ipairs(mangas) do
             local t = s.tomos[s.siguiente]
@@ -1388,16 +2798,20 @@ function M.biblioteca(f, raiz)
         end
         filas[#filas + 1] = { id = "b_mangas", titulo = "Mangas", libros = tarjetas }
     end
-    if #libros > 0 then
-        local lista = {}
-        for _, l in ipairs(libros) do
-            lista[#lista + 1] = { ruta = l.ruta, info = l.info, pie = l.titulo }
+    if #libros > 0 and seccion ~= "manga" then
+        -- Una fila por tema; sin clasificador, todos juntos
+        local grupos = f.clase and require("engawa_catalogo").por_temas(libros) or { { "Libros", libros } }
+        for _, g in ipairs(grupos) do
+            local lista = {}
+            for _, l in ipairs(g[2]) do
+                lista[#lista + 1] = { ruta = l.ruta, info = l.info, pie = l.titulo }
+            end
+            filas[#filas + 1] = { id = "b_libros_" .. g[1], titulo = g[1], libros = lista, progreso = true }
         end
-        filas[#filas + 1] = { id = "b_libros", titulo = "Libros", libros = lista, progreso = true }
     end
     -- Una fila por serie con todos sus tomos, en orden
     for _, s in ipairs(mangas) do
-        if #s.tomos > 1 then
+        if #s.tomos > 1 and (seccion == "manga" or not f.clase) then
             local lista = {}
             for _, t in ipairs(s.tomos) do
                 lista[#lista + 1] = { ruta = t.ruta, info = t.info, serie = s.titulo, numero = t.tomo,
@@ -1409,9 +2823,11 @@ function M.biblioteca(f, raiz)
                                   progreso = true, foco = s.siguiente }
         end
     end
-    -- Lo ultimo que ha llegado, de todo
-    local nuevos = {}
-    for _, e in ipairs(todos) do nuevos[#nuevos + 1] = e end
+    if seccion == "manga" or seccion == "libro" then return {}, filas end
+    -- Lo ultimo que ha llegado, menos los documentos
+    local nuevos, es_doc = {}, {}
+    for _, l in ipairs(documentos) do es_doc[l.ruta] = true end
+    for _, e in ipairs(todos) do if not es_doc[e.ruta] then nuevos[#nuevos + 1] = e end end
     table.sort(nuevos, function(a, b)
         if a.mtime ~= b.mtime then return (a.mtime or 0) > (b.mtime or 0) end
         return M.natural_menor(a.nombre, b.nombre)
@@ -1508,6 +2924,20 @@ end
 --- Todas las filas de la pantalla, en orden. La primera de "Seguir
 -- leyendo" alimenta el destacado de arriba.
 function M.filas(f, raiz)
+    -- Los documentos tienen su sitio en la Biblioteca: aqui, solo lecturas
+    if f.clase then
+        local todo = f
+        f = setmetatable({
+            historial = function()
+                local r = {}
+                for _, e in ipairs(todo.historial()) do
+                    if todo.clase(e.file).seccion ~= "documento" then r[#r + 1] = e end
+                end
+                return r
+            end,
+            admitido = function(ruta) return todo.admitido(ruta) and todo.clase(ruta).seccion ~= "documento" end,
+        }, { __index = todo })
+    end
     local seguir = M.seguir_leyendo(f, 20)
     local filas = {
         { id = "seguir",     titulo = "Seguir leyendo",          libros = seguir },
@@ -1533,6 +2963,215 @@ function M.filas(f, raiz)
     return destacados, visibles
 end
 
+return M
+--[[
+Abre en KOReader los libros en formato de Amazon, desde su propio fichero
+y sin sacar copias (salvo el KFX de texto, ver engawa_kfx.lua):
+
+    KFX que era un PDF   el PDF va entero dentro: MuPDF lo lee de ahi
+    AZW3 de manga        cada pagina es una imagen dentro del fichero
+    KFX de texto         se monta como EPUB en la cache y lo abre crengine
+    AZW / AZW3 de texto  lo abre crengine, como KOReader hace con los .azw
+
+El fichero se proyecta en memoria (mmap): solo ocupa RAM lo que se esta
+mirando, y el sistema la recupera cuando le hace falta.
+
+Se registra muy pronto (patches/2-engawa-interfaz.lua): KOReader puede
+arrancar directamente en el ultimo libro, antes de cargar los plugins.
+]]
+
+local ffi = require("ffi")
+local Amazon = require("engawa_amazon")
+local M = {}
+
+------------------------------------------------------------------
+-- El fichero, proyectado en memoria
+------------------------------------------------------------------
+require("ffi/posix_h")
+local C = ffi.C
+
+local function proyectar(ruta)
+    local fd = C.open(ruta, ffi.C.O_RDONLY or 0)
+    if fd < 0 then error("no se puede leer el fichero") end
+    local f = io.open(ruta, "rb")
+    local tam = f and f:seek("end") or 0
+    if f then f:close() end
+    if tam <= 0 then C.close(fd); error("fichero vacio") end
+    local p = C.mmap(nil, tam, 1, 2, fd, 0)          -- PROT_READ, MAP_PRIVATE
+    C.close(fd)
+    if tonumber(ffi.cast("intptr_t", p)) == -1 then error("mmap no disponible") end
+    -- Se suelta cuando ya no lo usa nadie (documento y paginas lo guardan)
+    p = ffi.gc(p, function(x) C.munmap(x, tam) end)
+    return { p = p, b = ffi.cast("const uint8_t *", p), tam = tam }
+end
+
+------------------------------------------------------------------
+-- MuPDF sobre un trozo de esa memoria. openDocumentFromText solo pide
+-- algo con longitud (#) que se pueda convertir en puntero.
+------------------------------------------------------------------
+pcall(ffi.cdef, "typedef struct { uint8_t d[1]; } eg_trozo_t;")
+local largo_trozo = 0
+local ok_mt = pcall(ffi.metatype, "eg_trozo_t", { __len = function() return largo_trozo end })
+
+local function abrir_trozo(mapa, desde, largo, mime)
+    if not ok_mt then error("sin acceso a memoria") end
+    if desde < 0 or desde + largo > mapa.tam then error("fichero cortado") end
+    largo_trozo = largo
+    local d = require("ffi/mupdf").openDocumentFromText(ffi.cast("eg_trozo_t &", mapa.b + desde), mime)
+    d.mapa = mapa    -- que no se suelte mientras haya documento
+    return d
+end
+
+------------------------------------------------------------------
+-- Un documento hecho de imagenes sueltas, con la forma del de MuPDF.
+-- Cada pagina es un documento de una pagina; se guardan las ultimas.
+------------------------------------------------------------------
+local Tira = {}
+Tira.__index = Tira
+local GUARDADAS = 4
+
+function Tira:isDocumentReflowable() return false end
+function Tira:layoutDocument() end
+function Tira:needsPassword() return false end
+function Tira:getPages() return #self.paginas end
+function Tira:getToc() return {} end
+function Tira:getMetadata() return {} end
+function Tira:getCacheSize() return 0 end
+function Tira:cleanCache() end
+function Tira:setColorRendering(color)
+    self.color = color
+    for _, x in ipairs(self.abiertas) do x.doc:setColorRendering(color) end
+end
+
+function Tira:documento(n)
+    for i, x in ipairs(self.abiertas) do
+        if x.n == n then
+            table.insert(self.abiertas, 1, table.remove(self.abiertas, i))
+            return x.doc
+        end
+    end
+    local p = self.paginas[n] or error("no hay pagina " .. tostring(n))
+    local d = abrir_trozo(self.mapa, p[1], p[2], p[3])
+    d:setColorRendering(self.color)
+    table.insert(self.abiertas, 1, { n = n, doc = d })
+    -- El que sale lo cierra el recolector: puede quedar una pagina suya abierta
+    self.abiertas[GUARDADAS + 1] = nil
+    return d
+end
+
+function Tira:openPage(n)
+    local pagina = self:documento(n):openPage(1)
+    pagina.number = n
+    return pagina
+end
+
+function Tira:close() self.abiertas, self.mapa = {}, nil end
+
+------------------------------------------------------------------
+-- El documento de KOReader
+------------------------------------------------------------------
+local Libro
+
+local function clase()
+    if Libro then return Libro end
+    local PdfDocument = require("document/pdfdocument")
+    Libro = PdfDocument:extend{ provider = "engawa_amazon", provider_name = "Engawa" }
+
+    function Libro:init()
+        self.koptinterface = require("document/koptinterface")
+        self.koptinterface:setDefaultConfigurable(self.configurable)
+        local f = Amazon.ficha(self.file)
+        self.ficha = f
+        local mapa = proyectar(self.file)
+        if f.tipo == "pdf" then
+            self._document = abrir_trozo(mapa, f.desde, f.largo, "application/pdf")
+        else
+            local paginas = Amazon.paginas(self.file)
+            if not paginas or #paginas == 0 then error("sin paginas") end
+            self._document = setmetatable({ mapa = mapa, paginas = paginas, abiertas = {} }, Tira)
+        end
+        self:updateColorRendering()
+        self.is_reflowable = false
+        self.reflowable_font_size = self:convertKoptToReflowableFontSize()
+        self.is_open = true
+        self.info.has_pages = true
+        self.info.configurable = true
+        self.render_mode = 0
+        if self._document:needsPassword() then
+            self.is_locked = true
+        else
+            self:_readMetadata()
+            if self.info.number_of_pages <= 0 then error("sin paginas") end
+        end
+    end
+
+    function Libro:layoutDocument() end
+    -- Los subrayados van aparte, como en cualquier libro: aqui no se escribe
+    function Libro:_checkIfWritable() return nil end
+    function Libro:writeDocument() end
+
+    function Libro:getDocumentProps()
+        local f, p = self.ficha, self._document:getMetadata()
+        return { title = f.titulo or p.title, author = f.autor or p.author, language = f.idioma,
+                 description = f.sinopsis, keywords = p.keywords }
+    end
+
+    -- La portada de un comic va aparte de las paginas
+    function Libro:getCoverPageImage()
+        local c = self.ficha.portada
+        if c and self.ficha.tipo == "comic" then
+            local ok, bb = pcall(function()
+                local mapa = self._document.mapa
+                return require("ui/renderimage"):renderImageData(ffi.string(mapa.b + c[1], c[2]), c[2])
+            end)
+            if ok and bb then return bb end
+        end
+        return PdfDocument.getCoverPageImage(self)
+    end
+    return Libro
+end
+
+------------------------------------------------------------------
+-- El proveedor que ve KOReader: mira que hay dentro y elige
+------------------------------------------------------------------
+local Proveedor = { provider = "engawa_amazon", provider_name = "Engawa" }
+
+function Proveedor:new(o)
+    local f = Amazon.ficha(o.file)
+    if f.tipo == "pdf" or f.tipo == "comic" then return clase():new(o) end
+    if f.tipo == "texto" then return require("engawa_kfx").documento(o) end
+    if f.tipo == "mobi" then
+        local d = require("document/credocument"):new(o)
+        -- crengine no encuentra la portada de todos los AZW
+        local suya = d.getCoverPageImage
+        function d:getCoverPageImage()
+            local ok, bb = pcall(function()
+                local h = f.portada and io.open(o.file, "rb")
+                if not h then return nil end
+                h:seek("set", f.portada[1])
+                local s = h:read(f.portada[2]); h:close()
+                return require("ui/renderimage"):renderImageData(s, #s)
+            end)
+            return ok and bb or suya(self)
+        end
+        return d
+    end
+    error(f.tipo == "protegido" and "tiene proteccion anticopia" or "formato no reconocido")
+end
+
+-- ReaderUI hace provider:extend{} en algun caso (zip); aqui basta con el mismo
+function Proveedor:extend() return self end
+
+function M.registrar()
+    if M.hecho then return end
+    M.hecho = true
+    local DR = require("document/documentregistry")
+    DR:addProvider("kfx", "application/x-kfx-ebook", Proveedor, 100)
+    DR:addProvider("azw3", "application/x-mobi8-ebook", Proveedor, 100)
+    DR:addProvider("azw", "application/vnd.amazon.mobi8-ebook", Proveedor, 100)
+end
+
+M.clase = clase
 return M
 --[[--
 Ficha de una obra, antes de leerla:
@@ -1573,6 +3212,8 @@ local VerticalSpan = require("ui/widget/verticalspan")
 local logger = require("logger")
 local Datos = require("engawa_datos")
 local Lectura = require("engawa_lectura")
+local Catalogo = require("engawa_catalogo")
+local Compra = require("engawa_compra")
 local Obras = require("engawa_obras")
 local P = require("engawa_piezas")
 local Vista = require("engawa_vista")
@@ -1629,6 +3270,16 @@ function Ficha:cargar()
     end
     self.obra = self.manga and Obras.leer(self.clave) or nil
     if self.obra and self.obra.nada then self.obra = nil end
+    -- De los libros, lo que ha encontrado el catalogo: tema, autor y sinopsis
+    self.clase = f.clase and f.clase(ruta) or nil
+    local red = self.clase and self.clase.seccion == "libro" and self.clase.red
+    if self.clase and self.clase.seccion == "libro" and not self.manga then
+        self.obra = { generos = { self.clase.tema }, autor = red and red.autor, sinopsis = red and red.sinopsis
+            and require("util").htmlToPlainText(red.sinopsis) or nil }
+    end
+    local nota = self.manga and self.obra and self.obra.nota
+    self.nota = nota and { valor = nota.valor, votos = nota.votos, de = 10, fuente = "MangaDex" } or self.clase and self.clase.nota or nil
+    self:pedir_precio(ruta)
     self.siguientes, self.total, self.pagina = nil, nil, 1
     -- Mirar toda la biblioteca puede tardar: la ficha sale antes
     UIManager:unschedule(self._siguientes)
@@ -1643,11 +3294,38 @@ function Ficha:cargar()
             Obras.pedir(self.serie, self.clave, function(o)
                 if self.cerrada or self:ruta() ~= ruta then return end
                 self.obra = o
+                self.nota = o.nota and { valor = o.nota.valor, votos = o.nota.votos, de = 10, fuente = "MangaDex" } or self.nota
                 self:redibujar()
             end)
         end
     end
     UIManager:scheduleIn(0.1, self._siguientes)
+end
+
+-- Lo que se pregunta a la tienda; de los documentos, nada
+function Ficha:para_comprar()
+    local c = self.clase
+    if self.manga then
+        if self.serie == "" then return nil end
+        return { clave = self.clave .. "-" .. (self.tomo or 1), serie = self.serie, tomo = self.tomo or 1 }
+    end
+    if not c or c.seccion ~= "libro" or not c.titulo then return nil end
+    local titulos = { c.titulo }
+    for _, t in ipairs((Catalogo.titulos(c.datos.titulo or Datos.nombre_limpio(self:ruta())))) do titulos[#titulos + 1] = t end
+    return { clave = c.clave, titulos = titulos, autor = c.nombre_autor, ingles = Catalogo.parece_ingles(c.titulo) }
+end
+
+function Ficha:pedir_precio(ruta)
+    local q = self:para_comprar()
+    self.compra = q and Compra.leer(q.clave) or nil
+    self.clave_compra = q and q.clave
+    if q then
+        Compra.pedir(q, function()
+            if self.cerrada or self:ruta() ~= ruta then return end
+            self.compra = Compra.leer(q.clave)
+            self:redibujar()
+        end)
+    end
 end
 
 local function hace(t)
@@ -1660,6 +3338,8 @@ end
 
 -- El titulo del fichero manda en los mangas (serie y tomo); en los libros, el suyo
 function Ficha:titulo()
+    local mejor = not self.manga and Datos.titulo_mejor(self:ruta())
+    if mejor then return mejor end
     if not self.manga and self.props.title and self.props.title ~= "" and not self.props.ignore_meta then return self.props.title end
     return self.serie ~= "" and self.serie or Datos.titulo_de_fichero(self:ruta())
 end
@@ -1704,6 +3384,15 @@ function Ficha:cabecera_obra(ancho)
         table.insert(arriba, linea(table.concat(o.generos, " · ", 1, math.min(4, #o.generos)), P.APOYO, col, true))
     end
 
+    if self.nota then
+        table.insert(arriba, hueco(8))
+        local n = self.nota
+        local puntos = linea((("%.1f"):format(n.valor):gsub("%.", ",")), P.SECCION, col, false, P.LETRA_TITULAR)
+        local votos = tostring(math.floor(n.votos or 0)):reverse():gsub("(%d%d%d)", "%1."):reverse():gsub("^%.", "")
+        table.insert(arriba, HorizontalGroup:new{ align = "center", puntos, HorizontalSpan:new{ width = S(8) },
+            linea(("de %d  ·  %s valoraciones en %s"):format(n.de, votos, n.fuente), P.NOTA, col - puntos:getSize().w - S(8), true) })
+    end
+
     local pct = i.been_opened and i.percent_finished or 0
     local acabado = i.status == "complete" or pct >= 0.995
     local abajo = VerticalGroup:new{ align = "left" }
@@ -1722,8 +3411,15 @@ function Ficha:cabecera_obra(ancho)
         table.insert(abajo, hueco(14))
     end
     local leer = function() self.acciones.leer(ruta) end
-    table.insert(abajo, P.pildora(acabado and "Volver a leer" or pct > 0 and "Continuar" or "Empezar a leer",
-                                  leer, true, S(44), P.CUERPO, "engawa.play.blanco"))
+    local botones = HorizontalGroup:new{ align = "center",
+        P.pildora(acabado and "Volver a leer" or pct > 0 and "Continuar" or "Empezar", leer, true, S(44), P.CUERPO, "engawa.play.blanco") }
+    local barata = self.compra and self.compra.ediciones[1]
+    if barata then
+        table.insert(botones, HorizontalSpan:new{ width = S(10) })
+        table.insert(botones, P.pildora("Papel · " .. barata.precio, function() Compra.mostrar(self.clave_compra, self:titulo()
+            .. (self.manga and self.tomo and (" · Tomo %d"):format(self.tomo) or "")) end, false, S(44), P.CUERPO))
+    end
+    table.insert(abajo, botones)
     return HorizontalGroup:new{ align = "top",
         self:portadaTarjeta({ ruta = ruta }, w, h, P.RADIO_PORTADA, leer),
         HorizontalSpan:new{ width = S(22) },
@@ -1784,7 +3480,7 @@ function Ficha:carrusel(ancho)
             self:portadaTarjeta(l, w, h, P.RADIO_PORTADA, ver, function() self:opciones(l) end),
             VerticalSpan:new{ width = S(7) },
             linea(l.motivo, P.NOTA, w, true),
-            linea(l.serie and (l.numero and ("%s · %d"):format(l.serie, l.numero) or l.serie) or Datos.titulo_corto(l.ruta),
+            linea(not Datos.titulo_mejor(l.ruta) and l.serie and (l.numero and ("%s · %d"):format(l.serie, l.numero) or l.serie) or Datos.titulo_corto(l.ruta),
                   P.APOYO, w, false, P.LETRA_NEGRITA) })
     end
     table.insert(g, fila)
@@ -1798,7 +3494,7 @@ function Ficha:construir()
     local function hueco(v) return VerticalSpan:new{ width = S(v) } end
     self.b_menu = P.boton_icono("appbar.menu", function() self:menu() end, S(26), true)
     local g = VerticalGroup:new{ align = "left",
-        P.cabecera(self.manga and "Manga" or "Libro", ancho, function() self:onCerrar() end, self.b_menu),
+        P.cabecera(self.manga and "Manga" or self.clase and self.clase.seccion == "documento" and "Documento" or "Libro", ancho, function() self:onCerrar() end, self.b_menu),
         hueco(8), self:cabecera_obra(ancho), hueco(18) }
     local datos, carrusel = self:datos_fila(ancho), self:carrusel(ancho)
     -- El hueco del carrusel se guarda desde el principio: al llegar no mueve nada
@@ -1867,7 +3563,9 @@ end
 function Ficha:leer_sinopsis()
     local t = self:sinopsis()
     if not t then return end
-    if self.obra then t = t .. "\n\nFuente: MangaDex." end
+    local red = not self.manga and self.clase and self.clase.red
+    if self.manga and self.obra then t = t .. "\n\nFuente: MangaDex."
+    elseif red and red.sinopsis then t = t .. "\n\nFuente: Apple Books." end
     UIManager:show(require("ui/widget/textviewer"):new{ title = self:titulo(), text = t,
         width = math.floor(self.dimen.w * 0.86), height = math.floor(self.dimen.h * 0.6) })
 end
@@ -1884,7 +3582,47 @@ function Ficha:menu()
     P.menu{ ancla = self.b_menu.dimen, grupos = { {
         { "Ver en su carpeta", function() self.acciones.ver_carpeta(ruta) end },
         { "Datos del fichero", function() self.acciones.detalles(ruta) end },
+        { "Nombre de la serie…", function() self:nombrar() end },
+        self.fuentes.clase and { "Clasificar…", function()
+            require("engawa_clasificar").menu(ruta, self.fuentes, function()
+                if self.cerrada then return end
+                self:cargar()
+                self:redibujar()
+            end)
+        end } or nil,
     } } }
+end
+
+-- Poner nombre a la serie cuando el fichero no lo dice ("Vol. 31"). Vale para
+-- todos los que se llamen igual, y asi se juntan con el resto de la serie.
+function Ficha:nombrar()
+    local ruta = self:ruta()
+    local leido = Datos.desglose_de_nombre(ruta)
+    local clave = Datos.clave_serie(leido)
+    if clave == "" then return end
+    local InputDialog = require("ui/widget/inputdialog")
+    local d
+    local function poner(nombre)
+        UIManager:close(d)
+        nombre = nombre and nombre:gsub("^%s+", ""):gsub("%s+$", "")
+        if nombre == "" or nombre == leido then nombre = nil end
+        Datos.series[clave] = nombre
+        G_reader_settings:saveSetting("engawa_series", Datos.series)
+        self:liberarImagenes()
+        self:cargar()
+        self:redibujar()
+    end
+    d = InputDialog:new{
+        title = "Nombre de la serie",
+        description = ("Se usará en todos los ficheros que se llamen «%s»."):format(leido),
+        input = (Datos.desglose(ruta)),
+        buttons = { {
+            { text = "Cancelar", id = "close", callback = function() UIManager:close(d) end },
+            { text = "Guardar", is_enter_default = true, callback = function() poner(d:getInputText()) end },
+        } },
+    }
+    UIManager:show(d)
+    d:onShowKeyboard()
 end
 
 function Ficha:onDesliza(_, ges)
@@ -1935,6 +3673,501 @@ function Ficha:onCloseWidget()
 end
 
 return Ficha
+--[[
+KFX de texto: lo lee por dentro y lo monta como EPUB para crengine, el
+motor de texto de KOReader, que solo abre ficheros.
+
+Ese EPUB es una cache (koreader/cache/engawa-kfx), como la que crengine hace
+de cualquier libro: se crea al abrir, se guardan los ultimos y se puede
+borrar. El libro, su progreso y sus notas son siempre los del KFX original.
+
+    epub(ruta) -> lista de { nombre, contenido, comprimir }
+    documento{ file = ruta } -> documento de KOReader
+]]
+
+local Amazon = require("engawa_amazon")
+local M = { VERSION = 1 }
+local GUARDADOS = 12
+
+local sym = Amazon.sym
+local function sim(v) return type(v) == "table" and v.sym or nil end
+
+local ESC = { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;" }
+local function esc(s) return (s:gsub('[&<>"]', ESC):gsub("[%z\1-\8\11\12\14-\31]", "")) end
+
+------------------------------------------------------------------
+-- Estilos: de los numeros de Amazon a CSS
+------------------------------------------------------------------
+local UNIDAD = { [308] = "em", [314] = "%", [318] = "pt", [319] = "px", [505] = "rem" }
+local function medida(v)
+    if type(v) == "number" then return ("%.4gpx"):format(v) end
+    if type(v) ~= "table" or type(v[307]) ~= "number" then return nil end
+    local u, n = sim(v[306]), v[307]
+    if u == 310 then u, n = 308, n * 1.2 end      -- en lineas
+    if not UNIDAD[u] then return nil end
+    return ("%.4g"):format(n) .. UNIDAD[u]
+end
+
+local LARGOS = { [36] = "text-indent", [47] = "margin-top", [48] = "margin-left", [49] = "margin-bottom",
+    [50] = "margin-right", [52] = "padding-top", [53] = "padding-left", [54] = "padding-bottom", [55] = "padding-right",
+    [32] = "letter-spacing", [56] = "width" }
+local VALORES = {
+    [12] = { "font-style", { [382] = "italic", [381] = "italic", [350] = "normal" } },
+    [13] = { "font-weight", { [361] = "bold", [362] = "bold", [363] = "bold", [360] = "bold", [350] = "normal" } },
+    [34] = { "text-align", { [59] = "left", [61] = "right", [320] = "center", [321] = "justify" } },
+    [41] = { "text-transform", { [372] = "uppercase", [373] = "lowercase", [374] = "capitalize" } },
+    [23] = { "text-decoration", { [328] = "underline" } },
+    [27] = { "text-decoration", { [328] = "line-through" } },
+    [44] = { "vertical-align", { [370] = "super", [371] = "sub" } },
+    [583] = { "font-variant", { [369] = "small-caps" } },
+    [135] = { "page-break-inside", { [353] = "avoid" } },
+}
+
+local function css_de(e, escala)
+    local r = {}
+    for k, prop in pairs(LARGOS) do
+        local m = e[k] ~= nil and medida(e[k])
+        if m then r[#r + 1] = prop .. ":" .. m end
+    end
+    for k, x in pairs(VALORES) do
+        local v = x[2][sim(e[k])]
+        if v then r[#r + 1] = x[1] .. ":" .. v end
+    end
+    -- El tamanio va en rem: el que elija quien lee
+    local t = e[16]
+    if type(t) == "table" and sim(t[306]) == 505 and type(t[307]) == "number" then t = { [306] = t[306], [307] = t[307] * escala } end
+    t = medida(t)
+    if t then r[#r + 1] = "font-size:" .. t end
+    if type(e[11]) == "string" and e[11]:find("mono") then r[#r + 1] = "font-family:monospace" end
+    table.sort(r)
+    return table.concat(r, ";")
+end
+
+------------------------------------------------------------------
+-- Montaje
+------------------------------------------------------------------
+local Monta = {}
+Monta.__index = Monta
+
+function Monta:entidad(tipo, id)
+    local c = self.leidas[tipo]
+    if not c then c = {}; self.leidas[tipo] = c end
+    if c[id] == nil then
+        local e = self.k.por_id[tipo] and self.k.por_id[tipo][id]
+        c[id] = e and self.k:leer(e) or false
+    end
+    return c[id] or nil
+end
+
+function Monta:estilo(s)
+    local id = sim(s)
+    if not id then return nil end
+    if self.estilos[id] == nil then
+        local e = self:entidad(157, id)
+        local css = e and css_de(e, self.escala or 1) or ""
+        self.estilos[id] = { css = css, e = e or {} }
+        if css ~= "" then self.hoja[#self.hoja + 1] = (".s%d{%s}"):format(id, css) end
+    end
+    return self.estilos[id]
+end
+
+local function atributos(m, x, clase)
+    local st = m:estilo(x[157])
+    local cs = {}
+    if clase then cs[1] = clase end
+    if st and st.css ~= "" then cs[#cs + 1] = "s" .. sim(x[157]) end
+    local r = x[155] and (' id="p%d"'):format(x[155]) or ""
+    if #cs > 0 then r = r .. ' class="' .. table.concat(cs, " ") .. '"' end
+    return r, st and st.e or {}
+end
+
+function Monta:texto_de(x)
+    local t = x[145]
+    if type(t) == "string" then return t end
+    if type(t) == "table" and sim(t[4]) then
+        local e = self:entidad(145, sim(t[4]))
+        local s = e and e[146] and e[146][(t[403] or 0) + 1]
+        if type(s) == "string" then return s end
+    end
+    return nil
+end
+
+-- Adonde lleva un enlace: una direccion o el sitio de un parrafo
+function Monta:destino(s)
+    local a = sim(s) and self:entidad(266, sim(s))
+    if not a then return nil end
+    if type(a[186]) == "string" then return esc(a[186]) end
+    local p = a[183] and a[183][155]
+    if p and self.sitio[p] then return self.sitio[p] .. "#p" .. p end
+end
+
+-- Texto con trozos en cursiva, enlaces, etc. Las posiciones van en letras.
+function Monta:con_formato(s, eventos)
+    if not eventos or #eventos == 0 then return esc(s) end
+    local pos, n = {}, 0
+    for p in s:gmatch("()[%z\1-\127\194-\244][\128-\191]*") do pos[n] = p; n = n + 1 end
+    pos[n] = #s + 1
+    local ev = {}
+    for i, e in ipairs(eventos) do
+        local a, l = e[143] or 0, e[144] or 0
+        if l > 0 and a < n then ev[#ev + 1] = { a = a, b = math.min(a + l, n), e = e, i = i } end
+    end
+    table.sort(ev, function(x, y)
+        if x.a ~= y.a then return x.a < y.a end
+        if x.b ~= y.b then return x.b > y.b end
+        return x.i < y.i
+    end)
+    local function abre(e)
+        local st = self:estilo(e[157])
+        local c = st and st.css ~= "" and (' class="s%d"'):format(sim(e[157])) or ""
+        local d = e[179] and self:destino(e[179])
+        if d then
+            local nota = sim(e[616]) == 617 and ' epub:type="noteref"' or ""
+            return ('<a href="%s"%s%s>'):format(d, nota, c), "</a>"
+        end
+        if c == "" then return "", "" end
+        return "<span" .. c .. ">", "</span>"
+    end
+    local o, pila, por = {}, {}, 0
+    local function hasta(x)
+        if x > por then o[#o + 1] = esc(s:sub(pos[por], pos[x] - 1)); por = x end
+    end
+    local function cierra(x)
+        while #pila > 0 and pila[#pila].b <= x do
+            hasta(pila[#pila].b); o[#o + 1] = table.remove(pila).fin
+        end
+    end
+    for _, e in ipairs(ev) do
+        cierra(e.a); hasta(e.a)
+        local fin = #pila > 0 and math.min(e.b, pila[#pila].b) or e.b   -- que no se crucen
+        local ab, ce = abre(e.e)
+        o[#o + 1] = ab
+        pila[#pila + 1] = { b = fin, fin = ce }
+    end
+    cierra(n); hasta(n)
+    return table.concat(o)
+end
+
+local EXT = { ["image/jpg"] = "jpg", ["image/jpeg"] = "jpg", ["image/png"] = "png", ["image/gif"] = "gif" }
+-- La imagen de un recurso: { nombre, entidad, mime }
+function Monta:imagen(id)
+    if self.imagenes[id] ~= nil then return self.imagenes[id] or nil end
+    self.imagenes[id] = false
+    local r = self:entidad(164, id)
+    local eid = r and type(r[165]) == "string" and self.k:nombres()[r[165]]
+    local e = eid and self.k.por_id[417] and self.k.por_id[417][eid]
+    if not e then return nil end
+    local ini = self.k:trozo((self.k:sitio(e)), 4)
+    local mime = ini:sub(1, 2) == "\255\216" and "image/jpeg" or ini == "\137PNG" and "image/png" or ini == "GIF8" and "image/gif"
+    if not mime then self.sin_imagen = self.sin_imagen + 1; return nil end   -- JPEG XR
+    local im = { nombre = ("img/%d.%s"):format(id, EXT[mime]), entidad = e, mime = mime }
+    self.imagenes[id] = im
+    self.lista_imagenes[#self.lista_imagenes + 1] = im
+    return im
+end
+
+-- La portada: la que dicen los datos o, si no se puede leer, la imagen JPEG
+-- mas grande (Amazon guarda ahi su miniatura cuando el resto va en JPEG XR)
+function Monta:cubierta()
+    local id = self.k:nombres()[self.k:metadatos().cover_image or ""]
+    local im = id and self:imagen(id)
+    im = im or self._cubierta
+    if im then return im end
+    local mejor
+    for _, e in ipairs(self.k.por_tipo[417] or {}) do
+        local d, n = self.k:sitio(e)
+        if self.k:trozo(d, 2) == "\255\216" and (not mejor or n > mejor.n) then mejor = e end
+    end
+    if not mejor then return nil end
+    im = { nombre = "img/portada.jpg", entidad = mejor, mime = "image/jpeg" }
+    self._cubierta = im
+    self.lista_imagenes[#self.lista_imagenes + 1] = im
+    return im
+end
+
+local pieza
+local function hijos(m, x, o)
+    for _, h in ipairs(x[146] or {}) do
+        if type(h) == "string" then o[#o + 1] = esc(h)
+        elseif sim(h) then
+            local t = m:entidad(608, sim(h))
+            if t then pieza(m, t, o) end
+        elseif h then pieza(m, h, o) end
+    end
+    local s = sim(x[176])
+    if s and not m.dentro[s] then
+        m.dentro[s] = true
+        local cuento = m:entidad(259, s)
+        if cuento then hijos(m, cuento, o) end
+        m.dentro[s] = nil
+    end
+end
+
+local TABLA = { [278] = "table", [279] = "tr", [454] = "tbody", [151] = "thead", [455] = "tfoot" }
+local NUMERADA = { [342] = "decimal", [343] = "lower-roman", [344] = "upper-roman", [345] = "lower-alpha", [346] = "upper-alpha" }
+
+function pieza(m, x, o)
+    local t = sim(x[159])
+    if t == 271 then
+        local im = sim(x[175]) and m:imagen(sim(x[175])) or m.primera and m:cubierta()
+        local alt = type(x[584]) == "string" and esc(x[584]) or ""
+        if im then
+            local a = atributos(m, x)
+            if m.primera and im == m._cub then a = a .. ' style="width:100%"' end
+            o[#o + 1] = ('<img%s src="%s" alt="%s"/>'):format(a, im.nombre, alt)
+        else
+            -- Sin decodificador para esta: se avisa si es una ilustracion, no un adorno
+            local r = sim(x[175]) and m:entidad(164, sim(x[175]))
+            local grande = r and type(r[422]) == "number" and r[422] >= 200
+            o[#o + 1] = ('<%s%s>%s</%s>'):format("span", x[155] and (' id="p%d"'):format(x[155]) or "",
+                grande and "[Imagen]" or "", "span")
+        end
+        return
+    elseif t == 596 then
+        o[#o + 1] = "<hr" .. atributos(m, x) .. "/>\n"
+        return
+    end
+    local etiqueta, clase = "div", nil
+    local s = m:texto_de(x)
+    local a, e = atributos(m, x)
+    if t == 276 then
+        local n = NUMERADA[sim(x[100])]
+        etiqueta = n and "ol" or "ul"
+    elseif t == 277 then etiqueta = "li"
+    elseif TABLA[t] then etiqueta = TABLA[t]
+    elseif x[601] and sim(x[601]) == 283 then etiqueta = "span"
+    elseif s then
+        etiqueta = "p"
+        local nivel = tonumber(x[790] or e[790])
+        local hint = false
+        for _, h in ipairs(type(e[761]) == "table" and e[761] or {}) do if h == sym(760) then hint = true end end
+        if nivel or hint then etiqueta = "h" .. math.max(1, math.min(6, nivel or 2)) end
+    end
+    if m.en_fila then etiqueta = "td" end
+    local antes = m.en_fila
+    m.en_fila = t == 279
+    o[#o + 1] = "<" .. etiqueta .. a .. ">"
+    if s then o[#o + 1] = m:con_formato(s, x[142]) end
+    hijos(m, x, o)
+    o[#o + 1] = "</" .. etiqueta .. ">"
+    if etiqueta ~= "span" then o[#o + 1] = "\n" end
+    m.en_fila = antes
+end
+
+-- En que capitulo cae cada parrafo, para los enlaces y el indice
+function Monta:situar(x, fichero)
+    if type(x) ~= "table" or x.sym then return end
+    if x[155] and not self.sitio[x[155]] then self.sitio[x[155]] = fichero end
+    -- Cuanto texto hay de cada tamanio, para saber cual es el normal
+    if x[145] and sim(x[157]) then
+        local e, t = self:entidad(157, sim(x[157])), self:texto_de(x)
+        local l = e and e[16]
+        if t and type(l) == "table" and sim(l[306]) == 505 then
+            self.letra[l[307]] = (self.letra[l[307]] or 0) + #t
+        end
+    end
+    for _, h in ipairs(x[146] or {}) do
+        if sim(h) then h = self:entidad(608, sim(h)) end
+        if h then self:situar(h, fichero) end
+    end
+    local s = sim(x[176])
+    if s and not self.dentro[s] then
+        self.dentro[s] = true
+        local c = self:entidad(259, s)
+        if c then self:situar(c, fichero) end
+        self.dentro[s] = nil
+    end
+end
+
+function Monta:secciones()
+    local r, visto = {}, {}
+    for _, tipo in ipairs{ 538, 258 } do
+        for _, e in ipairs(self.k.por_tipo[tipo] or {}) do
+            for _, orden in ipairs(self.k:leer(e)[169] or {}) do
+                for _, s in ipairs(orden[170] or {}) do
+                    local id = sim(s)
+                    if id and not visto[id] and self.k.por_id[260] and self.k.por_id[260][id] then
+                        visto[id] = true; r[#r + 1] = id
+                    end
+                end
+            end
+        end
+        if #r > 0 then break end
+    end
+    return r
+end
+
+-- El indice: navPoint anidados
+function Monta:indice()
+    local n = 0
+    local function nivel(l, o)
+        for _, x in ipairs(l or {}) do
+            if sim(x) then x = self:entidad(393, sim(x)) end
+            if x then
+                local t = x[241] and x[241][244]
+                local p = x[246] and x[246][155]
+                local f = p and self.sitio[p]
+                if type(t) == "string" and f then
+                    n = n + 1
+                    o[#o + 1] = ('<navPoint id="n%d" playOrder="%d"><navLabel><text>%s</text></navLabel><content src="%s#p%d"/>')
+                        :format(n, n, esc(t), f, p)
+                    nivel(x[247], o)
+                    o[#o + 1] = "</navPoint>\n"
+                else
+                    nivel(x[247], o)
+                end
+            end
+        end
+    end
+    local o = {}
+    for _, e in ipairs(self.k.por_tipo[391] or {}) do
+        local x = self.k:leer(e)
+        if sim(x[235]) == 212 then nivel(x[247], o); break end
+    end
+    return table.concat(o)
+end
+
+--- Los ficheros del EPUB
+function M.epub(ruta)
+    local k, err = Amazon.abrir_kfx(ruta)
+    if not k then error(err) end
+    local m = setmetatable({ k = k, leidas = {}, estilos = {}, hoja = {}, imagenes = {}, lista_imagenes = {},
+                             sitio = {}, dentro = {}, letra = {}, sin_imagen = 0 }, Monta)
+    local ok, res = pcall(function()
+        local md = k:metadatos()
+        local ids = m:secciones()
+        if #ids == 0 then error("sin capitulos") end
+        for i, id in ipairs(ids) do
+            for _, x in ipairs(m:entidad(260, id)[141] or {}) do m:situar(x, ("c%d.xhtml"):format(i)) end
+        end
+        -- Si el texto normal viene muy pequenio (o grande), se ajusta todo
+        local normal, mas = 1, 0
+        for l, n in pairs(m.letra) do if n > mas then normal, mas = l, n end end
+        if normal > 0.1 and (normal < 0.85 or normal > 1.2) then m.escala = 1 / normal end
+        local f, man, lomo = {}, {}, {}
+        f[1] = { "mimetype", "application/epub+zip", false }
+        f[2] = { "META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="libro.opf" media-type="application/oebps-package+xml"/></rootfiles></container>', true }
+        for i, id in ipairs(ids) do
+            local o = {}
+            m.primera = i == 1
+            if m.primera then m._cub = m:cubierta() end
+            for _, x in ipairs(m:entidad(260, id)[141] or {}) do pieza(m, x, o) end
+            local n = ("c%d.xhtml"):format(i)
+            f[#f + 1] = { n, '<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title></title><link rel="stylesheet" type="text/css" href="e.css"/></head><body>\n'
+                .. table.concat(o) .. "</body></html>", true }
+            man[#man + 1] = ('<item id="c%d" href="%s" media-type="application/xhtml+xml"/>'):format(i, n)
+            lomo[#lomo + 1] = ('<itemref idref="c%d"/>'):format(i)
+        end
+        local cub = m:cubierta()
+        for i, im in ipairs(m.lista_imagenes) do
+            f[#f + 1] = { im.nombre, k:crudo(im.entidad), false }
+            man[#man + 1] = ('<item id="i%d" href="%s" media-type="%s"/>'):format(i, im.nombre, im.mime)
+            if im == cub then man.cub = "i" .. i end
+        end
+        f[#f + 1] = { "e.css", "p{margin:0}\nimg{max-width:100%}\n" .. table.concat(m.hoja, "\n"), true }
+        local t = esc(type(md.title) == "string" and md.title or "Libro")
+        f[#f + 1] = { "indice.ncx", '<?xml version="1.0" encoding="utf-8"?>\n<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head/><docTitle><text>'
+            .. t .. "</text></docTitle><navMap>\n" .. m:indice() .. "</navMap></ncx>", true }
+        f[#f + 1] = { "libro.opf", '<?xml version="1.0" encoding="utf-8"?>\n<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>'
+            .. t .. '</dc:title><dc:creator>' .. esc(type(md.author) == "string" and md.author or "") .. "</dc:creator><dc:language>"
+            .. esc(type(md.language) == "string" and md.language or "") .. '</dc:language><dc:identifier id="id">'
+            .. esc(tostring(md.content_id or md.book_id or t)) .. "</dc:identifier>"
+            .. (man.cub and ('<meta name="cover" content="%s"/>'):format(man.cub) or "")
+            .. '</metadata><manifest><item id="e" href="e.css" media-type="text/css"/><item id="ncx" href="indice.ncx" media-type="application/x-dtbncx+xml"/>'
+            .. table.concat(man) .. '</manifest><spine toc="ncx">' .. table.concat(lomo) .. "</spine></package>", true }
+        return f
+    end)
+    k:cerrar()
+    if not ok then error(res, 0) end
+    return res, m.sin_imagen
+end
+
+--- La portada, sin montar el libro
+function M.portada(ruta)
+    local k = Amazon.abrir_kfx(ruta)
+    if not k then return nil end
+    local m = setmetatable({ k = k, leidas = {}, imagenes = {}, lista_imagenes = {}, sin_imagen = 0 }, Monta)
+    local ok, d = pcall(function()
+        local im = m:cubierta()
+        return im and k:crudo(im.entidad)
+    end)
+    k:cerrar()
+    return ok and d or nil
+end
+
+------------------------------------------------------------------
+-- En KOReader
+------------------------------------------------------------------
+local function carpeta() return require("datastorage"):getDataDir() .. "/cache/engawa-kfx" end
+
+local function limpiar(dir, salvo)
+    local lfs = require("libs/libkoreader-lfs")
+    local l = {}
+    for n in lfs.dir(dir) do
+        if n:match("%.epub") and dir .. "/" .. n ~= salvo then
+            l[#l + 1] = { dir .. "/" .. n, lfs.attributes(dir .. "/" .. n, "modification") or 0 }
+        end
+    end
+    table.sort(l, function(a, b) return a[2] > b[2] end)
+    for i = GUARDADOS, #l do os.remove(l[i][1]) end
+end
+
+-- El EPUB de este libro, hecho ya o ahora
+function M.preparar(ruta)
+    local lfs = require("libs/libkoreader-lfs")
+    local util = require("util")
+    local a = lfs.attributes(ruta) or error("no se puede leer")
+    local dir = carpeta()
+    util.makePath(dir)
+    local destino = ("%s/%s-%d.epub"):format(dir, require("ffi/sha2").md5(ruta .. "|" .. a.size .. "|" .. a.modification), M.VERSION)
+    if lfs.attributes(destino, "mode") == "file" then
+        lfs.touch(destino)
+        return destino
+    end
+    local ficheros = M.epub(ruta)
+    -- Se escribe aparte y se renombra: si se corta, no queda uno a medias
+    local tmp = destino .. ".tmp"
+    local z = require("ffi/archiver").Writer:new()
+    if not z:open(tmp, "epub") then error("no se puede escribir en la cache") end
+    for _, f in ipairs(ficheros) do
+        z:setZipCompression(f[3] and "deflate" or "store")
+        if z:addFileFromMemory(f[1], f[2], a.modification) == false then z:close(); os.remove(tmp); error("no cabe en la cache") end
+    end
+    z:close()
+    os.rename(tmp, destino)
+    limpiar(dir, destino)
+    return destino
+end
+
+function M.documento(o)
+    local d = require("document/credocument"):new(o)
+    -- En el propio objeto: CreDocument pone ahi sus funciones con cache al
+    -- crearse, y las de una clase derivada no se usarian
+    function d:loadDocument(entero)
+        -- Solo los datos (portada, titulo): no hace falta montar el libro
+        if entero == false and not self._loaded then return true end
+        if not self._loaded then
+            local ok, epub = pcall(M.preparar, self.file)
+            if not ok then
+                require("logger").warn("engawa: KFX", self.file, epub)
+                return false
+            end
+            self._loaded = self._document:loadDocument(epub, false) and true or false
+        end
+        return self._loaded
+    end
+    function d:getDocumentProps()
+        local f = Amazon.ficha(self.file)
+        return { title = f.titulo, authors = f.autor, language = f.idioma, description = f.sinopsis }
+    end
+    function d:getCoverPageImage()
+        local x = M.portada(self.file)
+        return x and require("ui/renderimage"):renderImageData(x, #x) or nil
+    end
+    return d
+end
+
+return M
 --[[--
 Tarjeta "Meta de hoy" del Inicio: paginas leidas hoy frente a una meta,
 dias seguidos leyendo y minutos de cada dia de la semana.
@@ -3229,6 +5462,7 @@ function M.elegir(respuesta, clave)
             local es = texto(des.es) or texto(des["es-la"])
             local sin = es or texto(des.en)
             return {
+                id = texto(m.id),
                 autor = #autores > 0 and table.concat(autores, " y ") or nil,
                 anyo = numero(a.year), estado = ESTADOS[a.status],
                 tomos = tonumber(texto(a.lastVolume) or ""),
@@ -3242,21 +5476,39 @@ end
 ------------------------------------------------------------------
 -- En el proceso hijo
 ------------------------------------------------------------------
-local function descargar(serie, clave)
+local function bajar(camino)
     local http, socket, socketutil = require("socket.http"), require("socket"), require("socketutil")
     local sink = {}
     socketutil:set_timeout(10, 30)
     local code = socket.skip(1, http.request{
-        url = "https://api.mangadex.org/manga?limit=10&order[relevance]=desc&includes[]=author&includes[]=artist&title="
-            .. require("util").urlEncode(serie),
+        url = "https://api.mangadex.org/" .. camino,
         headers = { ["User-Agent"] = "KOReader", ["Accept"] = "application/json" },
         sink = socketutil.table_sink(sink),
     })
     socketutil:reset_timeout()
-    if code ~= 200 then return end  -- sin red o caido: se vuelve a intentar
+    if code ~= 200 then return nil end
     local ok, d = pcall(function() return json().decode(table.concat(sink)) end)
-    if not ok or type(d) ~= "table" or type(d.data) ~= "table" then return end
+    return ok and type(d) == "table" and d or nil
+end
+
+--- La valoracion de los lectores de MangaDex: { valor, votos } sobre 10
+function M.elegir_nota(d, id)
+    local r = tabla(tabla(tabla(tabla(d).statistics)[id]).rating)
+    local votos = 0
+    for _, n in pairs(tabla(r.distribution)) do votos = votos + (numero(n) or 0) end
+    local v = numero(r.bayesian) or numero(r.average)
+    return v and votos >= 5 and { valor = v, votos = votos } or nil
+end
+
+local function descargar(serie, clave)
+    local d = bajar("manga?limit=10&order[relevance]=desc&includes[]=author&includes[]=artist&title="
+        .. require("util").urlEncode(serie))
+    if not d or type(d.data) ~= "table" then return end  -- sin red o caido: se vuelve a intentar
     local obra = M.elegir(d, clave) or { nada = true }
+    if obra.id then
+        obra.nota = M.elegir_nota(bajar("statistics/manga/" .. obra.id), obra.id)
+        obra.con_nota = true
+    end
     obra.pedido = os.time()
     require("util").makePath(M.DIR)
     local f = io.open(ruta_de(clave) .. ".tmp", "wb")
@@ -3271,7 +5523,8 @@ local pidiendo = {}
 function M.pedir(serie, clave, al_llegar)
     if clave == "" or pidiendo[clave] then return end
     local d = M.leer(clave)
-    if d and not (d.nada and os.time() - (d.pedido or 0) > OTRA_VEZ) then return end
+    -- Las guardadas antes de que hubiera valoraciones se piden otra vez
+    if d and not (d.nada and os.time() - (d.pedido or 0) > OTRA_VEZ) and (d.nada or d.con_nota) then return end
     local NetworkMgr = require("ui/network/manager")
     if not (NetworkMgr:isWifiOn() and NetworkMgr:isConnected()) then return end
     local ffiutil, UIManager = require("ffi/util"), require("ui/uimanager")
@@ -4533,7 +6786,10 @@ function Menu:init()
     end
     local pad, hueco = marcas and S(14) or S(18), marcas and S(26) or 0
     ancho = math.min(ancho + 2 * pad + hueco + S(6), W - 2 * P.MARGEN)
-    local alto = S(42)
+    -- Si son muchas, mas juntas: tienen que caber todas
+    local n = self.titulo and 1 or 0
+    for _, g in ipairs(self.grupos) do n = n + #g end
+    local alto = math.min(S(42), math.floor((H - S(60)) / n) - P.BORDE_PORTADA)
     local lista = VerticalGroup:new{ align = "left" }
     local function raya(h, color)
         table.insert(lista, FrameContainer:new{ bordersize = 0, padding = 0, margin = 0, background = color,
@@ -5415,6 +7671,278 @@ function Preguntar:onCloseWidget()
 end
 
 return Preguntar
+--[[
+Por donde vas en el lector de Amazon. Solo lee: la posicion la guarda Amazon
+en <libro>.sdr/*.yjf (KFX), *.azw3f (AZW3) o *.mbs (AZW).
+
+    leer(ruta) -> nil si no hay nada empezado, o {
+        cuando   = segundos (epoca),
+        parte    = 0..1,
+        pagina, paginas   -- KFX con PDF y manga
+        destino  = "#..."  -- KFX de texto: el parrafo exacto
+        acabado  = true
+    }
+]]
+
+local ffi = require("ffi")
+local Amazon = require("engawa_amazon")
+local M = {}
+
+------------------------------------------------------------------
+-- El formato: valores con un byte de tipo delante, en big endian
+------------------------------------------------------------------
+local FIRMA = "\0\0\0\0\0\26\177\38"
+local FIN = 255
+local dbl = ffi.new("union { uint8_t b[8]; double d; }")
+
+local function be(s, p, n)
+    local r = 0
+    for i = p, p + n - 1 do r = r * 256 + (s:byte(i) or error("cortado")) end
+    return r
+end
+
+local valor
+local function cadena(s, p)
+    if s:byte(p) ~= 0 then return nil, p + 1 end
+    local n = be(s, p + 1, 2)
+    if p + 2 + n > #s then error("cortado") end
+    return s:sub(p + 3, p + 2 + n), p + 3 + n
+end
+
+local ANCHO = { [0] = 1, [1] = 4, [2] = 8, [4] = 8, [5] = 2, [6] = 4, [7] = 1, [9] = 1 }
+function valor(s, p)
+    local t = s:byte(p) or error("cortado")
+    p = p + 1
+    if t == 3 then return cadena(s, p) end
+    if t == 254 then       -- objeto con nombre
+        local r, n = {}, nil
+        n, p = cadena(s, p)
+        r.nombre = n
+        local i = 0
+        while s:byte(p) ~= FIN do
+            i = i + 1
+            r[i], p = valor(s, p)
+        end
+        return r, p + 1
+    end
+    local a = ANCHO[t] or error("tipo " .. t)
+    if t == 4 then
+        for i = 0, 7 do dbl.b[i] = s:byte(p + 7 - i) or error("cortado") end
+        return tonumber(dbl.d), p + a
+    end
+    return be(s, p, a), p + a
+end
+
+-- Los objetos del fichero, por nombre
+function M.datos(s)
+    if s:sub(1, 8) ~= FIRMA then return nil end
+    local r = {}
+    local ok = pcall(function()
+        local uno, n; local p = 9
+        uno, p = valor(s, p); n, p = valor(s, p)
+        for _ = 1, n do
+            local x; x, p = valor(s, p)
+            if type(x) == "table" and x.nombre then r[x.nombre] = x end
+        end
+    end)
+    return (ok or next(r)) and r or nil
+end
+
+local B64 = {}
+for i = 1, 64 do B64[("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"):byte(i)] = i - 1 end
+local function base64(s)
+    local r, n, bits = {}, 0, 0
+    for i = 1, #s do
+        local v = B64[s:byte(i)]
+        if not v then break end
+        n, bits = n * 64 + v, bits + 6
+        if bits >= 8 then
+            bits = bits - 8
+            local d = 2 ^ bits
+            r[#r + 1] = string.char(math.floor(n / d)); n = n % d
+        end
+    end
+    return table.concat(r)
+end
+
+-- La posicion mas reciente: { cuando, texto }
+local function ultima(ruta)
+    local lfs = require("libs/libkoreader-lfs")
+    local dir = ruta:gsub("%.[^./]+$", "") .. ".sdr"
+    if lfs.attributes(dir, "mode") ~= "directory" then return nil end
+    local m
+    for n in lfs.dir(dir) do
+        if n:match("%.yjf$") or n:match("%.azw3f$") or n:match("%.mbs$") then
+            local f = io.open(dir .. "/" .. n, "rb")
+            local s = f and f:read("*a") or ""
+            if f then f:close() end
+            local d = M.datos(s) or {}
+            local function mira(pos, ms)
+                if type(pos) == "string" and type(ms) == "number" and ms > 0 and ms < 1e14
+                   and (not m or ms > m.ms) then m = { ms = ms, pos = pos } end
+            end
+            if d.lpr then
+                if type(d.lpr[1]) == "string" then mira(d.lpr[1], 1) else mira(d.lpr[2], d.lpr[3]) end
+            end
+            if d.updated_lpr then mira(d.updated_lpr[1], d.updated_lpr[2]) end   -- de otro aparato
+        end
+    end
+    return m
+end
+
+------------------------------------------------------------------
+-- De la posicion a la pagina
+------------------------------------------------------------------
+-- Donde empieza cada seccion de un KFX, en orden de lectura
+local function mapa_kfx(ruta)
+    local k = Amazon.abrir_kfx(ruta)
+    if not k then return nil end
+    local ok, r = pcall(k.mapa, k)
+    k:cerrar()
+    return ok and r or nil
+end
+
+local function situar(ruta, u)
+    local f = Amazon.ficha(ruta)
+    local r = { cuando = math.floor(u.ms / 1000) }
+    if f.tipo == "pdf" or f.tipo == "texto" then
+        local id, pid = u.pos:match("^([^:]+):(%d+)")
+        local m = pid and mapa_kfx(ruta)
+        if not m then return nil end
+        pid = tonumber(pid)
+        local sec = 1
+        for i = 1, #m do if m[i] <= pid then sec = i else break end end
+        if f.tipo == "pdf" then
+            r.pagina, r.paginas = sec, #m
+            r.parte = sec / #m
+            r.acabado = sec == #m and sec > 1
+        else
+            r.parte = m.total > 0 and math.min(1, pid / m.total) or 0
+            r.acabado = r.parte > 0.985
+            local b = base64(id)
+            if #b >= 5 and b:byte(1) == 1 then
+                local a, c, d, e = b:byte(2, 5)
+                r.destino = ("#_doc_fragment_%d_ p%d"):format(sec - 1, a + c * 256 + d * 65536 + e * 16777216)
+            end
+        end
+    elseif f.tipo == "comic" or f.tipo == "mobi" then
+        local pos = tonumber(u.pos:match("^%d+"))
+        if not pos or not f.texto or f.texto <= 0 then return nil end
+        r.parte = math.min(1, pos / f.texto)
+        r.acabado = r.parte > 0.985
+        if f.tipo == "comic" then
+            r.paginas = f.paginas and #f.paginas or f.imagenes
+            r.pagina = math.max(1, math.min(r.paginas, math.floor(r.parte * r.paginas) + 1))
+        end
+    else
+        return nil
+    end
+    -- Abrirlo y mirar la portada no es haberlo empezado
+    if not r.acabado and (r.pagina and r.pagina < 3 or r.parte < 0.01) then return nil end
+    return r
+end
+
+local vistos = {}
+function M.leer(ruta)
+    if not Amazon.es_de_amazon(ruta) then return nil end
+    if vistos[ruta] == nil then
+        local ok, r = pcall(function()
+            local u = ultima(ruta)
+            return u and situar(ruta, u)
+        end)
+        vistos[ruta] = ok and r or false
+    end
+    return vistos[ruta] or nil
+end
+
+-- Se vuelve a mirar: puede que se haya leido algo en la app de Amazon
+function M.olvidar() vistos = {}; M._lista = nil end
+
+--- Lo que dice Engawa de un libro que aqui no se ha abierto
+function M.info(ruta, base)
+    if base and base.been_opened then return base end
+    local p = M.leer(ruta)
+    if not p then return base end
+    local r = {}
+    for k, v in pairs(base or {}) do r[k] = v end
+    r.been_opened, r.de_amazon = true, true
+    r.status = p.acabado and "complete" or "reading"
+    r.percent_finished = p.acabado and 1 or p.parte
+    r.pages = r.pages or p.paginas
+    return r
+end
+
+--- El historial de aqui con lo leido en Amazon, lo mas reciente primero
+function M.historial(hist, todos)
+    if not M._lista then
+        M._lista = {}
+        for _, e in ipairs(todos()) do
+            local p = M.leer(e.ruta)
+            if p then M._lista[#M._lista + 1] = { file = e.ruta, time = p.cuando } end
+        end
+    end
+    if #M._lista == 0 then return hist end
+    local r, ya = {}, {}
+    for _, e in ipairs(hist) do r[#r + 1] = e; ya[e.file] = true end
+    for _, e in ipairs(M._lista) do if not ya[e.file] then r[#r + 1] = e end end
+    local orden = {}
+    for i, e in ipairs(r) do orden[e] = i end
+    table.sort(r, function(a, b)
+        if (a.time or 0) ~= (b.time or 0) then return (a.time or 0) > (b.time or 0) end
+        return orden[a] < orden[b]
+    end)
+    return r
+end
+
+------------------------------------------------------------------
+-- Al abrir un libro en Engawa
+------------------------------------------------------------------
+local AJ_VISTO = "engawa_amazon_visto"
+
+local function ir(ui, p)
+    local Event = require("ui/event")
+    if p.pagina then
+        ui:handleEvent(Event:new("GotoPage", math.min(p.pagina, ui.document:getPageCount())))
+    elseif p.destino and ui.document.isXPointerInDocument and ui.document:isXPointerInDocument(p.destino) then
+        ui:handleEvent(Event:new("GotoXPointer", p.destino))
+    else
+        ui:handleEvent(Event:new("GotoPercent", p.parte * 100))
+    end
+end
+
+-- La primera vez se sigue por donde se iba en Amazon. Despues solo se
+-- pregunta, y solo si alli se ha leido algo mas desde la ultima vez.
+function M.al_abrir(ui)
+    local ruta = ui.document and ui.document.file
+    if not Amazon.es_de_amazon(ruta) then return end
+    vistos[ruta] = nil          -- puede haber cambiado
+    local p = M.leer(ruta)
+    local ds = ui.doc_settings
+    if not p or ds:readSetting(AJ_VISTO) == p.cuando then return end
+    local llevado = ds:readSetting("percent_finished")
+    ds:saveSetting(AJ_VISTO, p.cuando)
+    local UIManager = require("ui/uimanager")
+    local donde = p.pagina and ("la página %d"):format(p.pagina) or ("el %d %%"):format(math.floor(p.parte * 100 + 0.5))
+    if not llevado then
+        if p.acabado then       -- se abre para releerlo: desde el principio, pero sigue leido
+            local r = ds:readSetting("summary", {})
+            r.status = "complete"
+            return
+        end
+        ir(ui, p)
+        UIManager:show(require("ui/widget/notification"):new{ text = "Sigues por " .. donde .. ", como en Amazon" })
+        return
+    end
+    if p.acabado or math.abs(llevado - p.parte) < 0.01 then return end
+    UIManager:show(require("ui/widget/confirmbox"):new{
+        text = ("En la app de Amazon ibas por %s (%s).\n\nAquí vas por el %d %%."):format(
+            donde, os.date("%d/%m/%Y", p.cuando), math.floor(llevado * 100 + 0.5)),
+        ok_text = "Ir ahí", cancel_text = "Seguir aquí",
+        ok_callback = function() ir(ui, p) end,
+    })
+end
+
+return M
 --[[--
 Pantalla de reposo: sustituye el aviso "Sleeping" de KOReader.
 
@@ -6231,6 +8759,7 @@ function Pantalla:init()
     -- Si se vuelve de un libro, llegan los valores que tenia la vista (estado())
     self.destacado_idx = self.destacado_idx or 1
     self.desde_fila = self.desde_fila or 1      -- primera fila visible (paginado vertical)
+    self.seccion = self.seccion or "todo"       -- de la Biblioteca
     self.pagina_fila = self.pagina_fila or {}   -- id de fila -> pagina horizontal
     self.imagenes = {}       -- cache de portadas ya escaladas
     self.zonas_fila = {}     -- id de fila -> {y, h} en pantalla, para los deslizamientos
@@ -6240,7 +8769,7 @@ end
 
 function Pantalla:cargar()
     local origen = self.modo == "biblioteca" and Datos.biblioteca or Datos.filas
-    local ok, destacados, filas = pcall(origen, self.fuentes, self.raiz)
+    local ok, destacados, filas = pcall(origen, self.fuentes, self.raiz, self.seccion)
     if not ok then
         logger.warn("[engawa] error al leer la biblioteca:", destacados)
         destacados, filas = {}, {}
@@ -6360,12 +8889,15 @@ end
 
 function Pantalla:subtitulo(libro)
     local _, tomo = Datos.desglose(libro.ruta)
+    if Datos.titulo_mejor(libro.ruta) then tomo, libro.numero = nil, nil end
     tomo = tomo or libro.numero
     if tomo and libro.total then
         return string.format("Tomo %d de %d", tomo, libro.total)
     elseif tomo then
         return string.format("Tomo %d", tomo)
     end
+    local c = self.fuentes and self.fuentes.clase and self.fuentes.clase(libro.ruta)
+    if c and c.seccion ~= "manga" then return c.nombre_autor or c.tema or "" end
     return libro.serie or Datos.serie_de_fichero(libro.ruta)
 end
 
@@ -6696,7 +9228,7 @@ function Pantalla:destacado(m)
         if sobre_arte then
             -- TextWidget no pinta fondo: el titulo queda sobre el arte. Una
             -- linea; si no cabe, letra mas pequena y, si aun no, puntos.
-            local titulo = libro.titulo or (Datos.desglose(libro.ruta))
+            local titulo = libro.titulo or Datos.titulo_de_obra(libro.ruta)
             local t
             for _, tam in ipairs({ tam_titulo, tam_titulo - 4, tam_titulo - 8 }) do
                 t = TextWidget:new{ text = titulo, face = cara(LETRA_TITULAR, tam), padding = 0 }
@@ -6709,7 +9241,7 @@ function Pantalla:destacado(m)
             table.insert(arriba, VerticalSpan:new{ width = S(6) })
         else
             table.insert(arriba, TextBoxWidget:new{
-                text = libro.titulo or (Datos.desglose(libro.ruta)),
+                text = libro.titulo or Datos.titulo_de_obra(libro.ruta),
                 face = cara(LETRA_TITULAR, tam_titulo),
                 width = col_w,
                 height = math.floor(S(tam_titulo) * 2.7),
@@ -6759,7 +9291,8 @@ function Pantalla:destacado(m)
                 align = "center",
                 self:pildora(pct and "Continuar" or "Empezar", true, function() self.acciones.leer(libro.ruta) end, "engawa.play.blanco"),
                 HorizontalSpan:new{ width = S(10) },
-                self:pildora("Ver serie", false, function() self.acciones.ver_carpeta(libro.ruta) end),
+                Datos.titulo_mejor(libro.ruta) and self:pildora("Ver ficha", false, function() self.acciones.abrir(libro.ruta) end)
+                    or self:pildora("Ver serie", false, function() self.acciones.ver_carpeta(libro.ruta) end),
             }
         end
         return arriba, botones
@@ -6990,6 +9523,48 @@ function Pantalla:refrescarLectura()
     self:redibujar()
 end
 
+-- Las secciones de la Biblioteca
+function Pantalla:selector(m)
+    local ops = { { "todo", "Todo" } }
+    for _, s in ipairs(require("engawa_catalogo").SECCIONES) do ops[#ops + 1] = s end
+    return VerticalGroup:new{ align = "left",
+        P.segmentos(ops, self.seccion, function(s)
+            self.seccion, self.desde_fila = s, 1
+            self:liberarImagenes()
+            self:cargar()
+            self:redibujar()
+        end),
+        VerticalSpan:new{ width = S(14) } }
+end
+
+-- Los documentos van en lista: su primera pagina en pequenio no dice nada
+function Pantalla:documento(m, l)
+    local alto = S(54)
+    local datos = {}
+    local pag = tonumber(l.info and l.info.pages) or l.paginas
+    if pag then datos[#datos + 1] = pag == 1 and "1 página" or ("%d páginas"):format(pag) end
+    if (l.mtime or 0) > 0 then datos[#datos + 1] = os.date("%d/%m/%Y", l.mtime) end
+    local pct = l.info and l.info.percent_finished
+    local derecha = TextWidget:new{ text = l.info and l.info.status == "complete" and "Leído" or pct and pct > 0.005 and ("%d %%"):format(math.floor(pct * 100 + 0.5)) or "",
+                                    face = cara(LETRA, P.APOYO), fgcolor = GRIS_TEXTO, padding = 0 }
+    local ancho = m.ancho_util - derecha:getSize().w - S(16)
+    local textos = VerticalGroup:new{ align = "left",
+        TextWidget:new{ text = l.titulo, face = cara(LETRA_NEGRITA, P.CUERPO), max_width = ancho, padding = 0 },
+        VerticalSpan:new{ width = S(2) },
+        TextWidget:new{ text = table.concat(datos, " · "), face = cara(LETRA, P.NOTA), fgcolor = GRIS_TEXTO, max_width = ancho, padding = 0 },
+    }
+    local raya = P.BORDE_PORTADA
+    return Toque:new{ ancho = m.ancho_util, alto = alto,
+        al_tocar = function() self.acciones.leer(l.ruta) end,
+        al_mantener = function() self:opciones(l) end,
+        VerticalGroup:new{ align = "left",
+            OverlapGroup:new{ dimen = Geom:new{ w = m.ancho_util, h = alto - raya }, allow_mirroring = false,
+                LeftContainer:new{ dimen = Geom:new{ w = m.ancho_util, h = alto - raya }, textos },
+                CenterContainer:new{ overlap_align = "right", dimen = Geom:new{ w = derecha:getSize().w, h = alto - raya }, derecha } },
+            FrameContainer:new{ bordersize = 0, padding = 0, margin = 0, background = P.GRIS_LINEA,
+                CenterContainer:new{ dimen = Geom:new{ w = m.ancho_util, h = raya }, VerticalSpan:new{ width = 0 } } } } }, alto
+end
+
 function Pantalla:barraSuperior(m)
     local derecha = HorizontalGroup:new{ align = "center" }
     if self.modo == "biblioteca" and self.acciones.carpetas then
@@ -7044,7 +9619,13 @@ function Pantalla:construir()
     local secciones = {}
     if #self.destacados > 0 then secciones[#secciones + 1] = { tipo = "destacado" } end
     if self.modo == "inicio" and self.acciones.lectura then secciones[#secciones + 1] = { tipo = "lectura" } end
-    for _, f in ipairs(self.filas) do secciones[#secciones + 1] = { tipo = "fila", fila = f } end
+    for _, f in ipairs(self.filas) do
+        if f.documentos then
+            for _, l in ipairs(f.documentos) do secciones[#secciones + 1] = { tipo = "documento", doc = l } end
+        else
+            secciones[#secciones + 1] = { tipo = "fila", fila = f }
+        end
+    end
     self.num_secciones = #secciones
     if self.desde_fila > #secciones then self.desde_fila = math.max(1, #secciones) end
 
@@ -7052,6 +9633,13 @@ function Pantalla:construir()
         table.insert(contenido, self:vacio(m, alto_contenido))
     end
     local y = m.alto_barra + S(8)
+    if self.modo == "biblioteca" and self.fuentes and self.fuentes.clase then
+        local w = self:selector(m)
+        local h = w:getSize().h
+        table.insert(contenido, 1, w)
+        usado, y = h, y + h
+    end
+    local vistos = 0
     for idx = self.desde_fila, #secciones do
         local s = secciones[idx]
         local widget, alto
@@ -7060,10 +9648,12 @@ function Pantalla:construir()
             alto = alto + S(16)
         elseif s.tipo == "lectura" then
             widget, alto = self:tarjetaLectura(m)
+        elseif s.tipo == "documento" then
+            widget, alto = self:documento(m, s.doc)
         else
             widget, alto = self:fila(m, s.fila)
         end
-        if usado + alto > alto_contenido and usado > 0 then
+        if usado + alto > alto_contenido and vistos > 0 then
             self.hay_mas_abajo = true
             break
         end
@@ -7071,7 +9661,7 @@ function Pantalla:construir()
             self.zona_destacado = { y = y, h = alto }
             table.insert(contenido, widget)
             table.insert(contenido, VerticalSpan:new{ width = S(16) })
-        elseif s.tipo == "lectura" then
+        elseif s.tipo == "lectura" or s.tipo == "documento" then
             table.insert(contenido, widget)
         else
             self.zonas_fila[#self.zonas_fila + 1] = { y = y, h = alto, id = s.fila.id, fila = s.fila }
@@ -7079,13 +9669,16 @@ function Pantalla:construir()
         end
         usado = usado + alto
         y = y + alto
+        vistos = vistos + 1
     end
+    -- La lista de documentos se pasa por paginas, y las portadas fila a fila
+    self.paso = self.seccion == "documento" and self.modo == "biblioteca" and math.max(1, vistos) or 1
     -- Pie: subir y bajar por las filas sin tener que saber el gesto, y el asa
     -- de la barra de navegacion
     local pie = HorizontalGroup:new{ align = "center" }
     local function mover(texto, icono, paso)
         return P.pildora(texto, function()
-            self.desde_fila = self.desde_fila + paso
+            self.desde_fila = math.max(1, self.desde_fila + paso * self.paso)
             self:redibujar()
         end, false, nil, nil, icono)
     end
@@ -7186,13 +9779,13 @@ function Pantalla:onDesliza(_, ges)
             return true
         end
         if self.hay_mas_abajo then
-            self.desde_fila = self.desde_fila + 1
+            self.desde_fila = self.desde_fila + self.paso
             self:redibujar()
         end
         return true
     elseif dir == "south" then
         if self.desde_fila > 1 then
-            self.desde_fila = self.desde_fila - 1
+            self.desde_fila = math.max(1, self.desde_fila - self.paso)
             self:redibujar()
         end
         return true
@@ -7203,7 +9796,7 @@ end
 function Pantalla:estado()
     local pf = {}
     for k, v in pairs(self.pagina_fila) do pf[k] = v end
-    return { desde_fila = self.desde_fila, pagina_fila = pf,
+    return { desde_fila = self.desde_fila, seccion = self.seccion, pagina_fila = pf,
              destacado_idx = self.destacado_idx, top_tipo = self.top_tipo }
 end
 
@@ -7218,6 +9811,11 @@ function Pantalla:opciones(libro)
         { "Ver la ficha", function() self.acciones.abrir(libro.ruta) end },
         { "Ver en la biblioteca", function() self.acciones.ver_carpeta(libro.ruta) end },
         { "Ver detalles", function() self.acciones.detalles(libro.ruta) end },
+        self.fuentes.clase and { "Clasificar…", function()
+            require("engawa_clasificar").menu(libro.ruta, self.fuentes, function()
+                if not self.cerrada then self:recargar() end
+            end)
+        end } or nil,
     } } }
 end
 
@@ -7276,6 +9874,32 @@ local AJ_MENU_LIBRO = "engawa_menu_libro"  -- en un libro, el menu de abajo es l
 local AJ_PANEL = "engawa_panel"            -- deslizar desde arriba abre el panel rapido
 local AJ_FICHA = "engawa_ficha"            -- tocar una obra abre su ficha antes que el libro
 
+local AJ_SERIES = "engawa_series"          -- nombres de serie puestos a mano
+
+-- Libros en formato de Amazon (normalmente ya lo hizo el parche de interfaz)
+do
+    local ok, err = pcall(function() require("engawa_documentos").registrar() end)
+    if not ok then logger.warn("engawa: sin formatos de Amazon:", err) end
+    local Datos, Amazon = require("engawa_datos"), require("engawa_amazon")
+    Datos.series = G_reader_settings:readSetting(AJ_SERIES) or {}
+    Datos.es_comic = function(ruta)
+        if not Amazon.es_de_amazon(ruta) then return false end
+        local f = Amazon.ficha(ruta)
+        if f.tipo == "comic" then return true end
+        -- Un tomo escaneado: muchas paginas, casi sin texto y con numero
+        return f.tipo == "pdf" and f.secciones >= 100 and (f.letras or 1e9) / f.secciones < 20
+            and select(2, Datos.desglose_de_nombre(ruta)) ~= nil
+    end
+    Datos.titulo_mejor = function(ruta)
+        local ok, t = pcall(function() return require("engawa_catalogo").titulo(ruta) end)
+        return ok and t or nil
+    end
+    Datos.seccion_mia = function(ruta)
+        local ok, s = pcall(function() return require("engawa_catalogo").mia(ruta) end)
+        return ok and s or nil
+    end
+end
+
 local pedidas = {}  -- portadas ya pedidas en esta sesion
 
 local function lfs() return require("libs/libkoreader-lfs") end
@@ -7290,7 +9914,9 @@ local function fuentes()
     local BookList = require("ui/widget/booklist")
     local DocumentRegistry = require("document/documentregistry")
     local LFS = lfs()
-    return {
+    local esta
+    local clases = {}       -- lo que es cada fichero, mientras dure esta vista
+    esta = {
         historial = function()
             local Datos = require("engawa_datos")
             local ok_n, Noticias = pcall(require, "engawa_noticias")
@@ -7301,10 +9927,32 @@ local function fuentes()
                     res[#res + 1] = e
                 end
             end
-            return res
+            -- Y lo leido en la app de Amazon que aqui no se ha abierto
+            local ok, todo = pcall(function()
+                return require("engawa_progreso").historial(res, function()
+                    return Datos.todos(esta, G_reader_settings:readSetting("home_dir") or "/mnt/us/documents")
+                end)
+            end)
+            if not ok then logger.warn("engawa: progreso de Amazon:", todo) end
+            return ok and todo or res
         end,
-        info = function(ruta) return BookList.getBookInfo(ruta) end,
+        info = function(ruta)
+            local i = BookList.getBookInfo(ruta)
+            local ok, r = pcall(function() return require("engawa_progreso").info(ruta, i) end)
+            return ok and r or i
+        end,
         -- Lo que dice el propio fichero: titulo, autores, sinopsis, paginas...
+        clase = function(ruta)
+            if clases[ruta] == nil then
+                local ok, c = pcall(function()
+                    local props = not require("engawa_amazon").es_de_amazon(ruta) and esta.props(ruta) or nil
+                    return require("engawa_catalogo").de(ruta, props)
+                end)
+                if not ok then logger.warn("engawa: catalogo:", c) end
+                clases[ruta] = ok and c or { seccion = "libro" }
+            end
+            return clases[ruta]
+        end,
         props = function(ruta)
             local BIM = bim()
             local ok, bi = pcall(function() return BIM and BIM:getBookInfo(ruta, false) end)
@@ -7319,13 +9967,15 @@ local function fuentes()
             end)
             return ok and seg or nil
         end,
+        clases_nuevas = function() for k in pairs(clases) do clases[k] = nil end end,
         populares = function()
             local ok, lista = pcall(function() return (require("engawa_populares").leer()) end)
             return ok and lista or {}
         end,
         existe = function(ruta) return LFS.attributes(ruta, "mode") == "file" end,
         admitido = function(ruta)
-            return require("engawa_datos").es_lectura(ruta) and DocumentRegistry:hasProvider(ruta) and true or false
+            return require("engawa_datos").es_lectura(ruta) and DocumentRegistry:hasProvider(ruta)
+                and require("engawa_amazon").se_puede(ruta) or false
         end,
         listar = function(carpeta)
             local res = {}
@@ -7344,6 +9994,7 @@ local function fuentes()
             return res
         end,
     }
+    return esta
 end
 
 -- Arte descargado por serie (scripts/descargar-arte.py): koreader/engawa/arte/<clave>.jpg
@@ -7526,6 +10177,12 @@ local function parchearApertura()
 end
 
 function Engawa:onReaderReady()
+    UIManager:nextTick(function()
+        local ui = self.ui
+        if not ui.document then return end
+        local ok, err = pcall(function() require("engawa_progreso").al_abrir(ui) end)
+        if not ok then logger.warn("engawa: progreso de Amazon:", err) end
+    end)
     local Cargando = package.loaded["engawa_cargando"]
     if not Cargando then return end
     Cargando.fin()
@@ -7552,6 +10209,42 @@ function Engawa:ponerAlDia()
     red_pendiente = false
     self:actualizarPopulares()
     self:actualizarNoticias()
+    self:actualizarCatalogo()
+end
+
+-- La clasificacion se pone al dia sola: al salir la Biblioteca o Inicio, al
+-- cerrar un libro y al volver la wifi. Va en otro proceso y, segun llega,
+-- la Biblioteca se recoloca.
+function Engawa:actualizarCatalogo()
+    -- Las series de manga: sinopsis, autor y generos, de MangaDex, de una en una
+    pcall(function()
+        local f, D, Obras = fuentes(), require("engawa_datos"), require("engawa_obras")
+        local function siguiente(series, i)
+            local s = series[i]
+            if not s or require("apps/reader/readerui").instance then return end
+            local o = Obras.leer(s.clave)
+            if s.manga and not (o and (o.nada or o.con_nota)) then Obras.pedir(s.titulo, s.clave, function() end) end
+            UIManager:scheduleIn(Obras.leer(s.clave) and 0.1 or 4, function() siguiente(series, i + 1) end)
+        end
+        siguiente((D.agrupar(f, G_reader_settings:readSetting("home_dir") or "/mnt/us/documents")), 1)
+    end)
+    pcall(function()
+        require("engawa_catalogo").al_dia(function()
+            local f = fuentes()
+            f.clases_nuevas()
+            local r = {}
+            local raiz = G_reader_settings:readSetting("home_dir") or "/mnt/us/documents"
+            for _, e in ipairs(require("engawa_datos").todos(f, raiz)) do
+                r[#r + 1] = { ruta = e.ruta, props = not require("engawa_amazon").es_de_amazon(e.ruta) and f.props(e.ruta) or nil }
+            end
+            return r
+        end, function()
+            if self.pantalla and not self.pantalla.cerrada and self.pantalla.fuentes and self.pantalla.fuentes.clases_nuevas then
+                self.pantalla.fuentes.clases_nuevas()
+                if self.pantalla.modo == "biblioteca" and not self.ficha then self.pantalla:recargar() end
+            end
+        end)
+    end)
 end
 
 function Engawa:onNetworkConnected()
@@ -8100,6 +10793,7 @@ function Engawa:mostrar(modo, estado)
             if self.pantalla == p then self.pantalla = nil end
         end
         UIManager:show(self.pantalla, "ui")
+        if modo ~= "noticias" then UIManager:scheduleIn(4, function() self:actualizarCatalogo() end) end
     end)
     if not ok then
         logger.warn("[engawa] no se pudo abrir:", err)
@@ -11893,6 +14587,18 @@ local Size = require("ui/size")
 local Screen = require("device").screen
 
 ------------------------------------------------------------------
+-- 0. LIBROS EN FORMATO DE AMAZON (KFX y AZW3)
+--    Va aqui, y no solo en el plugin, porque KOReader puede arrancar en
+--    el ultimo libro y lo abre antes de cargar los plugins.
+------------------------------------------------------------------
+do
+    local dir = require("datastorage"):getDataDir() .. "/plugins/engawa.koplugin"
+    if not package.path:find(dir, 1, true) then package.path = dir .. "/?.lua;" .. package.path end
+    local ok, err = pcall(function() require("engawa_documentos").registrar() end)
+    if not ok then logger.warn("engawa: sin formatos de Amazon:", err) end
+end
+
+------------------------------------------------------------------
 -- 1. TIPOGRAFIA DE LA INTERFAZ
 --    Solo afecta a lo que pide la fuente al crearse (dialogos,
 --    titulos...). Las fuentes de los libros van por otro lado.
@@ -12170,4 +14876,4 @@ FileManagerMenu.setUpdateItemTable = function(self)
 end
 
 logger.info("[engawa-interfaz] patch aplicado")
-2026123101
+2026123104

@@ -1,13 +1,14 @@
-1naDMJ7VG/+EQPsyn7aOHAnxiFhHh4QdWKnopyc4L2gg/6Eo7IXEdxjG2JaZvxemOzrKz/6aDpuFKcmTz+KUCw==
+Be9jI/4USGmDcfYJLhC0IQnQRnXUSCWn3qpx1Qlh36FKFkSqHeDbsJEgCxfObLia46maJHIGh7/ExKIsjvrbCA==
 {
  "paquete": "engawa",
- "version": 2026123103,
+ "version": 2026123104,
  "novedades": [
-  "Recupera por dónde ibas en el lector de Amazon: tus libros a medias salen en «Seguir leyendo» y los acabados cuentan como leídos."
+  "La Biblioteca se clasifica sola: Manga, Libros por temas y Documentos. Con wifi, cada libro nuevo se busca y se coloca.",
+  "En la ficha: valoración, precio en papel y código QR para comprarlo en España."
  ],
- "blob": "engawa-2026123103.bin",
- "tam": 795289,
- "sha256": "ac72501da61a99552b93a6eb77c0b3db39182e4f37bec38d89f2b8184cafb4e4",
+ "blob": "engawa-2026123104.bin",
+ "tam": 856360,
+ "sha256": "6cb1c7c911e095aba28a1f90a9bd702a9d7e1c9e51c437d6f51051c508031a3c",
  "ficheros": [
   {
    "ruta": "plugins/engawa.koplugin/_meta.lua",
@@ -16,8 +17,8 @@
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_amazon.lua",
-   "tam": 15200,
-   "sha256": "0f64abbbe8f09eeb89f0d3cb62574bc21060b3305814c4b14c97de53ebf5a497"
+   "tam": 16150,
+   "sha256": "a4cea9250ff84250ff72c573e38f482043e4c3adf1c84de2add15430490db5fc"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_apps.lua",
@@ -35,24 +36,39 @@
    "sha256": "399100d5e27cf0140c50aee38990d93038876ec4f5351e2e0b2466447ce92c0f"
   },
   {
+   "ruta": "plugins/engawa.koplugin/engawa_catalogo.lua",
+   "tam": 30052,
+   "sha256": "f3ad8a55882a98081f29ba418a63d341a116bb620d946c0c9bf94c2b5f966ef8"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_clasificar.lua",
+   "tam": 1900,
+   "sha256": "6fdd2bc7b5e4c2254cab64fb859fbf4bbf593d64473ad5f7978c02aaecbe1b13"
+  },
+  {
    "ruta": "plugins/engawa.koplugin/engawa_claude.lua",
    "tam": 11585,
    "sha256": "1d32489e9464a11f6db523e5b0f96fc1849f802ccd989824f0b54d2db04d3bc5"
   },
   {
+   "ruta": "plugins/engawa.koplugin/engawa_compra.lua",
+   "tam": 13046,
+   "sha256": "362cf1b9890ee3906988611a9d2c23ced3056d319616d8b43e2cfebf8f5ff8e1"
+  },
+  {
    "ruta": "plugins/engawa.koplugin/engawa_datos.lua",
-   "tam": 25362,
-   "sha256": "8491302579d18354376f0305ad26161434cda68dac14d1da0fbcdc235747ccd2"
+   "tam": 28321,
+   "sha256": "8a809581b4b5ecae794193f205245dd05c17a9d3783fc974cf052ee0a75939d2"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_documentos.lua",
-   "tam": 7701,
-   "sha256": "9815f56a64bed4a5c4a7908e65e7aeb1f7b405be682f2961b928bc85ddb45eaa"
+   "tam": 8351,
+   "sha256": "b1ede4645bed70370e85b24e1c6c6113451b10967c82afd6836e647c54f6f76d"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_ficha.lua",
-   "tam": 19905,
-   "sha256": "41541bc59c89701671c4d93ee349f5a865890ce2dc11b51cecb21eaeacc35b31"
+   "tam": 23515,
+   "sha256": "d6faade4d0142131ab8eba3154deeb9ae7c543106f3424034b91b1cb2a5f6349"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_kfx.lua",
@@ -81,8 +97,8 @@
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_obras.lua",
-   "tam": 7322,
-   "sha256": "00e6d9228935fe4b73c3745d71f657e8cc4b86ffd00eabb556264531ddf94900"
+   "tam": 8091,
+   "sha256": "534195628dcdd42e8cfa99fd8ef3b5b1685b132d69fb352cf8bfc8531c082caf"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_panel.lua",
@@ -96,8 +112,8 @@
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_piezas.lua",
-   "tam": 16859,
-   "sha256": "81f6ae9f9fbb9e25395c6f4e324b3f6c399e01a82670850ce75ea3524b260a13"
+   "tam": 17064,
+   "sha256": "0f4a6ee564de15e7e9b649203f9e910fd72e06aa3e60910b15e73279b800c1e9"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_populares.lua",
@@ -111,8 +127,8 @@
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_progreso.lua",
-   "tam": 10171,
-   "sha256": "ef31fd8b7b37bad8c67fa2ec6c4be12f37c030f3e7739a7c9f9ce72d93c8331c"
+   "tam": 9814,
+   "sha256": "aa85c537863601df2e850c3a56c689c1bdedf582524c442ccf4f0b1518cc88e3"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_reposo.lua",
@@ -131,13 +147,13 @@
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_vista.lua",
-   "tam": 45339,
-   "sha256": "be85f3224a580721ce1ffda4c9b6021c564da39b7ca42023a091760c272a2c68"
+   "tam": 49346,
+   "sha256": "0dce4e88ef7feb3fc1bfb397f469b73d0436bc7c1abcd035a93e879516bf197c"
   },
   {
    "ruta": "plugins/engawa.koplugin/main.lua",
-   "tam": 42810,
-   "sha256": "23cc57c94fd281457ec7dedc13f6093ddedf101c7d344fd25e574e64d709a042"
+   "tam": 46090,
+   "sha256": "bcf59524038606df054200c0ec755ef3c3b3737111e4f44a5f8cef3c0fd772de"
   },
   {
    "ruta": "plugins/engawa.koplugin/lib/libengawa-armhf.so",
@@ -427,7 +443,7 @@
   {
    "ruta": "plugins/engawa.koplugin/version.txt",
    "tam": 11,
-   "sha256": "cdea7b35e6206ed71decebe79c0bd2bdaf89a8bcc9dbb4ce83b750b8add472a7"
+   "sha256": "4a46e82af7d24146bec165083d7224085ee47cca3c11badccb5f96e17df93970"
   }
  ]
 }
