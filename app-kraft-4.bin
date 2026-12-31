@@ -31,7 +31,13 @@ return {
     abrir = function(opciones)
         local ok, err = pcall(traer)
         if not ok then require("logger").warn("[kraft] no se trajeron las maquetas de Dibujo:", err) end
-        return app.cargar("vista"):new{ ruta = opciones.ruta }
+        local V = app.cargar("vista")
+        return app.cargar("proyectos"):new{
+            ruta = opciones.ruta, titulo = "Maquetas", proporcion = 0.92,
+            nuevo = function(crear)
+                V:opciones("¿Qué vas a diseñar?", app.cargar("maqueta").DESTINOS, nil, function(d) crear(V.vacio(d)) end)
+            end,
+        }
     end,
 }
 --[[
@@ -93,24 +99,55 @@ function F.ultimo()
     end
 end
 
--- { nombre, ruta, fecha }, el mas reciente primero, y cuantos son de otra app
+-- { nombre, ruta, fecha }, el mas reciente primero, y cuantos son de otra app.
+-- Para saber el nombre hay que leer el documento entero: se apunta, y solo se
+-- vuelve a leer el que haya cambiado
 function F.lista()
-    local r, ajenos = {}, 0
+    local dir = app.datos .. "/.mini"
+    local ok_i, sabidos = pcall(json.decode, leer(dir .. "/nombres.json") or "")
+    if not ok_i or type(sabidos) ~= "table" then sabidos = {} end
+    local r, ajenos, apuntes, cambia = {}, 0, {}, false
     for n in lfs.dir(app.datos) do
         if n:match("^%d[%d%-]*%.json$") then
             local ruta = app.datos .. "/" .. n
-            local ok, t = pcall(json.decode, leer(ruta) or "")
-            ok = ok and type(t) == "table"
-            if not ok or t.tipo == D.tipo then
-                r[#r + 1] = { nombre = ok and type(t.nombre) == "string" and t.nombre or n,
-                              ruta = ruta, fecha = lfs.attributes(ruta, "modification") or 0 }
-            else
-                ajenos = ajenos + 1
+            local a = lfs.attributes(ruta) or {}
+            local x = sabidos[n]
+            if type(x) ~= "table" or x.fecha ~= a.modification or x.tam ~= a.size or type(x.nombre) ~= "string" then
+                local ok, t = pcall(json.decode, leer(ruta) or "")
+                ok = ok and type(t) == "table"
+                x = { fecha = a.modification, tam = a.size, nombre = ok and type(t.nombre) == "string" and t.nombre or n,
+                      ajeno = ok and t.tipo ~= D.tipo }
+                cambia = true
             end
+            apuntes[n] = x
+            if x.ajeno then ajenos = ajenos + 1 else r[#r + 1] = { nombre = x.nombre, ruta = ruta, fecha = x.fecha or 0 } end
         end
+    end
+    if cambia then
+        lfs.mkdir(dir)
+        F.escribir(dir .. "/nombres.json", json.encode(apuntes))
     end
     table.sort(r, function(a, b) return a.fecha > b.fecha end)
     return r, ajenos
+end
+
+function F.borrar(ruta)
+    assert(ruta:match("/%d[%d%-]*%.json$"))
+    os.remove(ruta)
+end
+
+-- El documento en un lienzo de w x h, o nil si esta vacio o no se deja leer
+function F.miniatura(ruta, w, h)
+    local doc = F.abrir(ruta)
+    if not doc then return nil end
+    local x0, y0, x1, y1 = doc:limites()
+    if not x0 then return nil end
+    local aire = 0.06 * math.max(x1 - x0, y1 - y0, 1)
+    x0, y0, x1, y1 = x0 - aire, y0 - aire, x1 + aire, y1 + aire
+    local ppm = math.min(w / (x1 - x0), h / (y1 - y0))
+    local t = app.cargar("pintor").nuevo(w, h, ppm, (x0 + x1 - w / ppm) / 2, (y0 + y1 - h / ppm) / 2)
+    t:pintar(doc)
+    return t
 end
 
 -- PNG a FO.ppm, o menos si pasaria de `maximo` pixeles
@@ -147,7 +184,7 @@ return F
   "id": "kraft",
   "nombre": "Kraft",
   "resumen": "Maquetas de webs y apps con el lápiz, listas para que una IA las entienda y las construya.",
-  "version": 3,
+  "version": 4,
   "engawa_min": 2026122801
 }
 <?xml version="1.0" encoding="UTF-8"?>
@@ -413,7 +450,6 @@ local L = app.cargar("lapiz")
 
 local Blitbuffer = require("ffi/blitbuffer")
 local CenterContainer = require("ui/widget/container/centercontainer")
-local ConfirmBox = require("ui/widget/confirmbox")
 local Device = require("device")
 local Event = require("ui/event")
 local FrameContainer = require("ui/widget/container/framecontainer")
@@ -478,7 +514,12 @@ function Lienzo:init()
         g.t = nil
         if self.fig then self:estirar(g.ux, g.uy) else self:arrastrar(g.ux, g.uy) end
     end
-    self:cargar(self.ruta or F.ultimo())
+    if self.nuevo then
+        self:cargar(nil, self.nuevo)
+        self.doc.cambios = self.doc.cambios + 1  -- se guarda aunque no se toque
+    else
+        self:cargar(self.ruta or F.ultimo())
+    end
     self:construir()
 end
 
@@ -871,7 +912,7 @@ end
 ------------------------------------------------------------------
 -- El panel rapido de Engawa (hora, wifi, luz...): la app tapa la pantalla de
 -- la que cuelga su gesto, asi que se abre desde aqui
-local function abrir_panel()
+function Lienzo.abrir_panel()
     if not G_reader_settings:nilOrTrue("engawa_panel") then return false end
     for _, m in ipairs{ "apps/filemanager/filemanager", "apps/reader/readerui" } do
         local ui = package.loaded[m] and package.loaded[m].instance
@@ -898,7 +939,7 @@ function Lienzo:handleEvent(ev)
             if self.desliz and not self.gesto then self:movido() end  -- era la palma: se queda donde estaba
             return true
         end
-        if ges and self:pide_panel(ges) and abrir_panel() then return true end
+        if ges and self:pide_panel(ges) and Lienzo.abrir_panel() then return true end
     end
     return InputContainer.handleEvent(self, ev)
 end
@@ -1038,43 +1079,8 @@ function Lienzo:cambiar_documento(ruta, nuevo)
     self:ver_todo()
 end
 
-function Lienzo:abrir_otro()
-    self:guardar()
-    local Menu = require("ui/widget/menu")
-    local m
-    local function filas()
-        local r = {}
-        for _, x in ipairs(F.lista()) do
-            r[#r + 1] = { text = x.nombre, mandatory = os.date("%d/%m/%Y", x.fecha), ruta = x.ruta,
-                          bold = x.ruta == self.ruta }
-        end
-        return r
-    end
-    m = Menu:new{
-        title = self.LISTA .. " · mantén pulsado para borrar", item_table = filas(), covers_fullscreen = true,
-        is_borderless = true, is_popout = false, width = Screen:getWidth(), height = Screen:getHeight(),
-    }
-    m.onMenuSelect = function(_, it)
-        UIManager:close(m)
-        self:cambiar_documento(it.ruta)
-        return true
-    end
-    m.onMenuHold = function(_, it)
-        if it.ruta == self.ruta then
-            UIManager:show(InfoMessage:new{ text = "Este es el que está abierto. Abre otro para poder borrarlo.", timeout = 3 })
-            return true
-        end
-        UIManager:show(ConfirmBox:new{
-            text = ("¿Borrar «%s»? No se puede deshacer."):format(it.text), ok_text = "Borrar",
-            ok_callback = function()
-                os.remove(it.ruta)
-                m:switchItemTable(nil, filas())
-            end })
-        return true
-    end
-    m.close_callback = function() UIManager:close(m) end
-    UIManager:show(m)
-end
+-- La lista de proyectos esta debajo (proyectos.lua): basta con cerrar
+function Lienzo:abrir_otro() self:onCerrar() end
 
 ------------------------------------------------------------------
 -- Abrir y cerrar
@@ -1112,6 +1118,7 @@ function Lienzo:onCloseWidget()
     self.cerrada = true
     for _, f in ipairs{ self._refrescar, self._repasar, self._guardar, self._alcanzar, self._reconocer } do UIManager:unschedule(f) end
     if self.t then self.t:libre() self.previa:libre() end
+    if self.al_cerrar then self.al_cerrar(self.ruta) end
 end
 
 return Lienzo
@@ -2941,6 +2948,309 @@ end
 
 return PK
 --[[
+Los proyectos de una app, en miniatura. Es lo que abre Engawa: el lienzo va
+encima, con el ultimo, y al salir de el se queda esta lista; al salir de la
+lista, las apps.
+
+    ┌ ‹ Dibujos                          (+ Nuevo) ┐
+    │ ┌──────┐ ┌──────┐ ┌──────┐                   │
+    │ │      │ │      │ │      │   tocar abre,     │
+    │ └──────┘ └──────┘ └──────┘   mantener borra  │
+    │ Cocina    Mesa     Plano 2                   │
+    └──────────────────────────────────────────────┘
+
+La app pone (app.lua): titulo, borrar (que se pregunta) y nuevo(crear), que
+llama a crear(documento) cuando ya se sabe como empieza. Y, si quiere,
+al_conectar: lo que hace al llegar el wifi con la lista en pantalla.
+Las miniaturas se guardan en <datos>/.mini/ y se hacen de una en una.
+]]
+
+local app = ...
+local F = app.cargar("archivo")
+
+local CenterContainer = require("ui/widget/container/centercontainer")
+local ConfirmBox = require("ui/widget/confirmbox")
+local Device = require("device")
+local FrameContainer = require("ui/widget/container/framecontainer")
+local Geom = require("ui/geometry")
+local GestureRange = require("ui/gesturerange")
+local HorizontalGroup = require("ui/widget/horizontalgroup")
+local HorizontalSpan = require("ui/widget/horizontalspan")
+local InputContainer = require("ui/widget/container/inputcontainer")
+local TextWidget = require("ui/widget/textwidget")
+local UIManager = require("ui/uimanager")
+local VerticalGroup = require("ui/widget/verticalgroup")
+local VerticalSpan = require("ui/widget/verticalspan")
+local Widget = require("ui/widget/widget")
+local lfs = require("libs/libkoreader-lfs")
+local logger = require("logger")
+local P = app.piezas
+local Screen = Device.screen
+local S = P.S
+
+local MINI = app.datos .. "/.mini"
+
+local Imagen = Widget:extend{ bb = nil }
+function Imagen:getSize() return Geom:new{ w = self.bb:getWidth(), h = self.bb:getHeight() } end
+function Imagen:paintTo(bb, x, y) bb:blitFrom(self.bb, x, y, 0, 0, self.bb:getWidth(), self.bb:getHeight()) end
+
+local Proyectos = InputContainer:extend{
+    name = "engawa_proyectos", covers_fullscreen = true,
+    titulo = "Proyectos", borrar = "¿Borrar «%s»? No se puede deshacer.", nuevo = nil,
+    ruta = nil,  -- el que se abre al entrar; si no, el ultimo
+}
+
+function Proyectos:init()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    self.key_events = { Cerrar = { { Device.input.group.Back } } }
+    self.ges_events = { Desliza = { GestureRange:new{ ges = "swipe", range = function() return self.dimen end } } }
+    self.pagina, self.minis = 1, {}
+    self._hacer = function() self:hacer_mini() end
+end
+
+------------------------------------------------------------------
+-- El lienzo, encima
+------------------------------------------------------------------
+function Proyectos:abrir(ruta, nuevo)
+    if self.lienzo or self.cerrada then return end
+    UIManager:unschedule(self._hacer)
+    self.lienzo = app.cargar("vista"):new{ ruta = ruta, nuevo = nuevo, al_cerrar = function(de)
+        self.lienzo = nil
+        if self.cerrada then return end
+        self:soltar_mini(de)
+        self.lista, self.pagina = nil, 1  -- el que se acaba de tocar es el primero
+        self:redibujar()
+    end }
+    UIManager:show(self.lienzo)
+    if nuevo and self.lienzo.empezar then self.lienzo:empezar() end
+end
+
+function Proyectos:crear()
+    self.nuevo(function(doc)
+        if doc then self:abrir(nil, doc) end
+    end)
+end
+
+------------------------------------------------------------------
+-- Miniaturas
+------------------------------------------------------------------
+function Proyectos:soltar_mini(ruta)
+    local m = self.minis[ruta]
+    if m and m.bb then m.bb:free() end
+    self.minis[ruta] = nil
+end
+
+function Proyectos:fichero_mini(x)
+    return ("%s/%s_%d_%dx%d.png"):format(MINI, x.ruta:match("([^/]+)$"):gsub("%.json$", ""), x.fecha, self.mw, self.mh)
+end
+
+-- La guardada, si vale. `false`: no hay dibujo que ensenar
+function Proyectos:mini(x)
+    local m = self.minis[x.ruta]
+    if m and m.fecha == x.fecha then return m.bb end
+    self:soltar_mini(x.ruta)
+    local fichero = self:fichero_mini(x)
+    if lfs.attributes(fichero, "mode") == "file" then
+        local ok, bb = pcall(function() return require("ui/renderimage"):renderImageFile(fichero, false) end)
+        if ok and bb then
+            self.minis[x.ruta] = { bb = bb, fecha = x.fecha }
+            return bb
+        end
+    end
+    return nil
+end
+
+-- Una por turno: leer un dibujo grande tarda y la lista no se bloquea
+function Proyectos:hacer_mini()
+    if self.cerrada or self.lienzo then return end
+    local x = table.remove(self.faltan, 1)
+    if not x then return self:limpiar() end
+    local ok, t = pcall(F.miniatura, x.ruta, self.mw, self.mh)
+    if not ok then logger.warn("[" .. app.id .. "] miniatura:", t) end
+    if ok and t then
+        lfs.mkdir(MINI)
+        pcall(t.bb.writePNG, t.bb, self:fichero_mini(x))
+        local bb = t.bb:copy()
+        t:libre()
+        self.minis[x.ruta] = { bb = bb, fecha = x.fecha }
+        self:redibujar(x.ruta)
+    else
+        self.minis[x.ruta] = { fecha = x.fecha }  -- vacio: se queda en blanco
+    end
+    UIManager:scheduleIn(0.05, self._hacer)
+end
+
+-- Fuera las de proyectos borrados y las viejas
+function Proyectos:limpiar()
+    if self.limpio or lfs.attributes(MINI, "mode") ~= "directory" then return end
+    self.limpio = true
+    local vale = {}
+    for _, x in ipairs(self.lista or {}) do vale[x.ruta:match("([^/]+)$"):gsub("%.json$", "") .. "_" .. x.fecha] = true end
+    for n in lfs.dir(MINI) do
+        local de = n:match("^(.+_%d+)_%d+x%d+%.png$")
+        if de and not vale[de] then os.remove(MINI .. "/" .. n) end
+    end
+end
+
+------------------------------------------------------------------
+-- Montaje
+------------------------------------------------------------------
+function Proyectos:casilla(x, ancho)
+    local bb = self:mini(x)
+    if not bb and not self.minis[x.ruta] then self.faltan[#self.faltan + 1] = x end
+    local abrir = function() self:abrir(x.ruta) end
+    local opciones = function() self:opciones(x) end
+    local detalle = os.date("%d/%m/%Y", x.fecha)
+    if x.paginas then detalle = ("%d pág. · %s"):format(x.paginas, detalle) end
+    local caja = P.Toque:new{
+        ancho = self.mw, alto = self.mh, radio = P.RADIO_PORTADA, contorno = true,
+        color_contorno = P.GRIS_CONTORNO, grosor_contorno = P.BORDE_PORTADA, al_tocar = abrir, al_mantener = opciones,
+        bb and Imagen:new{ bb = bb } or FrameContainer:new{ bordersize = 0, padding = 0, margin = 0, background = P.BLANCO,
+            CenterContainer:new{ dimen = Geom:new{ w = self.mw, h = self.mh }, HorizontalSpan:new{ width = 0 } } } }
+    self.cajas[x.ruta] = caja
+    return VerticalGroup:new{ align = "left", caja, VerticalSpan:new{ width = S(8) },
+        P.Toque:new{ ancho = ancho, alto = S(42), al_tocar = abrir, al_mantener = opciones,
+            VerticalGroup:new{ align = "left",
+                TextWidget:new{ text = x.nombre, face = P.cara(P.LETRA_NEGRITA, P.APOYO), padding = 0, max_width = ancho },
+                VerticalSpan:new{ width = S(2) },
+                TextWidget:new{ text = detalle, face = P.cara(P.LETRA, P.NOTA), padding = 0, max_width = ancho, fgcolor = P.GRIS_TEXTO } } } }
+end
+
+function Proyectos:construir()
+    local W, H = self.dimen.w, self.dimen.h
+    local ancho, cols, entre = W - 2 * P.MARGEN, W > H and 4 or 3, S(18)
+    self.lista = self.lista or F.lista()
+    self.faltan, self.cajas = {}, {}
+    self.mw = math.floor((ancho - (cols - 1) * entre) / cols)
+    self.mh = math.floor(self.mw * (self.proporcion or 1))
+    local g = VerticalGroup:new{ align = "left",
+        P.cabecera(self.titulo, ancho, function() self:onCerrar() end,
+            P.pildora("Nuevo", function() self:crear() end, true, nil, nil)),
+        VerticalSpan:new{ width = S(14) } }
+    local alto_fila = self.mh + S(8 + 42 + 14)
+    local filas = math.max(1, math.floor((H - S(56 + 14 + 48)) / alto_fila))
+    local caben = filas * cols
+    self.paginas = math.max(1, math.ceil(#self.lista / caben))
+    self.pagina = math.max(1, math.min(self.pagina, self.paginas))
+    if #self.lista == 0 then
+        table.insert(g, TextWidget:new{ text = "Aún no hay nada guardado. Toca Nuevo para empezar.",
+            face = P.cara(P.LETRA, P.CUERPO), padding = 0, max_width = ancho, fgcolor = P.GRIS_TEXTO })
+    end
+    local n = (self.pagina - 1) * caben
+    for _ = 1, filas do
+        local fila = HorizontalGroup:new{ align = "top" }
+        for c = 1, cols do
+            n = n + 1
+            local x = self.lista[n]
+            if not x then break end
+            if c > 1 then table.insert(fila, HorizontalSpan:new{ width = entre }) end
+            table.insert(fila, self:casilla(x, self.mw))
+        end
+        if #fila == 0 then break end
+        table.insert(g, fila)
+        table.insert(g, VerticalSpan:new{ width = S(14) })
+    end
+    if self.paginas > 1 then
+        table.insert(g, CenterContainer:new{ dimen = Geom:new{ w = ancho, h = S(44) },
+            P.paginador(self.pagina, self.paginas, function(p) self:ir(p) end) })
+    end
+    if self[1] then self[1]:free() end
+    self[1] = FrameContainer:new{ bordersize = 0, padding = 0, margin = 0, background = P.BLANCO, width = W, height = H,
+        HorizontalGroup:new{ align = "top", HorizontalSpan:new{ width = P.MARGEN }, g } }
+    if #self.faltan > 0 then
+        UIManager:unschedule(self._hacer)
+        UIManager:scheduleIn(0.1, self._hacer)
+    elseif not self.limpio then
+        UIManager:nextTick(function() if not self.cerrada and self.lista then self:limpiar() end end)
+    end
+end
+
+-- Con el lienzo encima no se ve: se monta la primera vez que hace falta
+function Proyectos:paintTo(bb, x, y)
+    if not self[1] then self:construir() end
+    InputContainer.paintTo(self, bb, x, y)
+end
+
+-- `solo`: ha llegado la miniatura de ese y lo demas no cambia
+function Proyectos:redibujar(solo)
+    if self.cerrada then return end
+    local caja = solo and self.cajas and self.cajas[solo]
+    if caja and caja.dimen and self.minis[solo] and self.minis[solo].bb then
+        caja[1] = Imagen:new{ bb = self.minis[solo].bb }
+        return UIManager:setDirty(self, "ui", caja.dimen)
+    end
+    if self[1] then self[1]:free() self[1] = nil end
+    UIManager:setDirty(self, "ui")
+end
+
+function Proyectos:ir(p)
+    if p < 1 or p > (self.paginas or 1) or p == self.pagina then return end
+    self.pagina = p
+    self:redibujar()
+end
+
+------------------------------------------------------------------
+function Proyectos:opciones(x)
+    P.menu{ titulo = x.nombre, grupos = {
+        { { "Abrir", function() self:abrir(x.ruta) end } },
+        { { "Borrar…", function()
+            UIManager:show(ConfirmBox:new{ text = self.borrar:format(x.nombre), ok_text = "Borrar", cancel_text = "Cancelar",
+                ok_callback = function()
+                    F.borrar(x.ruta)
+                    self:soltar_mini(x.ruta)
+                    self.lista, self.limpio = nil, nil
+                    self:redibujar()
+                end })
+        end } },
+    } }
+end
+
+function Proyectos:onDesliza(_, ges)
+    local d = ges.direction
+    if d == "south" and ges.pos and ges.pos.y <= self.dimen.h * 0.10 then
+        app.cargar("lienzo").abrir_panel()
+    elseif d == "west" or d == "north" then
+        self:ir(self.pagina + 1)
+    elseif d == "east" or d == "south" then
+        self:ir(self.pagina - 1)
+    end
+    return true
+end
+
+function Proyectos:onShow()
+    self:abrir(self.ruta or F.ultimo())
+    -- Sin nada guardado todavia se empieza uno, como siempre
+    return true
+end
+
+-- Con el lienzo cerrado; si esta abierto, ya se entera el
+function Proyectos:onNetworkConnected()
+    if self.lienzo or not self.al_conectar then return end
+    UIManager:scheduleIn(3, function() if not self.lienzo then self.al_conectar() end end)
+end
+
+function Proyectos:onCerrar()
+    UIManager:close(self, "full")
+    return true
+end
+
+function Proyectos:onScreenResize()
+    self.dimen = Geom:new{ x = 0, y = 0, w = Screen:getWidth(), h = Screen:getHeight() }
+    for ruta in pairs(self.minis) do self:soltar_mini(ruta) end
+    self:redibujar()
+end
+Proyectos.onSetRotationMode = Proyectos.onScreenResize
+
+function Proyectos:onCloseWidget()
+    if self.cerrada then return end
+    self.cerrada = true
+    UIManager:unschedule(self._hacer)
+    if self.lienzo then UIManager:close(self.lienzo) end
+    for ruta in pairs(self.minis) do self:soltar_mini(ruta) end
+end
+
+return Proyectos
+--[[
 Que forma tiene un trazo a mano: rectangulo, circulo, raya, onda (texto) o
 tachon (borrar). Sin KOReader. Un trazo es { x, y, x, y, ... }.
 ]]
@@ -3843,12 +4153,16 @@ function V:ir_a(p)
     self:poner_zoom(z, p.x + p.w / 2, p.h + 60 > alto and p.y - 40 + alto / 2 or p.y + p.h / 2)
 end
 
+-- Empieza cerca: verlo todo entero dejaria la pantalla pequena
+function V:empezar()
+    self.zoom, self.op.herramienta = 1, "boceto"
+    self:ir_a(self.doc.nodos[1])
+end
+
 function V:nuevo_kraft()
     self:opciones("¿Qué vas a diseñar?", K.DESTINOS, nil, function(destino)
         self:cambiar_documento(nil, V.vacio(destino))
-        -- Empieza cerca: verlo todo entero dejaria la pantalla pequena
-        self.zoom, self.op.herramienta = 1, "boceto"
-        self:ir_a(self.doc.nodos[1])
+        self:empezar()
     end)
 end
 
@@ -3887,7 +4201,7 @@ function V:menu()
     self:mostrar_menu{
         {
             { "Kraft nuevo", function() self:nuevo_kraft() end },
-            { "Abrir otro…", function() self:abrir_otro() end },
+            { "Ver todos…", function() self:abrir_otro() end },
             { "Cambiar nombre…", function() self:renombrar() end },
         },
         {

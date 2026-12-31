@@ -1,15 +1,15 @@
-Ii40qUH46U5Qvg5bNUhbctW0Pd5mQmNfS8gtNDt1LI0XukA7/uEr5LtP1EIl/VBaRf9/sEH4iagJtMT64IEhBQ==
+Idttx0mBHUE1wPJW0SE79P7cSPU6LiGqUK8MXUs1kVPPxQaCt+5IKyibKqi0rSeJZwL8WUW62lDqqNe63cdGDg==
 {
  "paquete": "engawa",
- "version": 2026122801,
+ "version": 2026123101,
  "novedades": [
-  "Interfaz renovada: botones más claros, menús por grupos y todo se puede tocar, sin depender de los gestos",
-  "Los cuadernos que ya enviaste a Drive se sincronizan solos cuando hay wifi",
-  "Actualiza también Cuaderno, Dibujo y Kraft en Apps"
+  "Abrir mangas gasta mucha menos memoria: menos bloqueos",
+  "Ficha de cada obra antes de leer, con la siguiente lectura",
+  "Al salir de un manga vuelves a donde estabas"
  ],
- "blob": "engawa-2026122801.bin",
- "tam": 699249,
- "sha256": "6a924f8a96cbd23fdc4a01cf0b6f25bccb0bb0d5a165b6899ef478a5e8be58b2",
+ "blob": "engawa-2026123101.bin",
+ "tam": 736263,
+ "sha256": "a08e43c06c2488600eb4c0de0e557fd836669c68cf72cdea7264c8cf57dc78bd",
  "ficheros": [
   {
    "ruta": "plugins/engawa.koplugin/_meta.lua",
@@ -38,13 +38,23 @@ Ii40qUH46U5Qvg5bNUhbctW0Pd5mQmNfS8gtNDt1LI0XukA7/uEr5LtP1EIl/VBaRf9/sEH4iagJtMT6
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_datos.lua",
-   "tam": 20797,
-   "sha256": "2b4ac524683ca6e1ddcec45b509372c9a9cccc162530a7302ed6917912feaaab"
+   "tam": 24082,
+   "sha256": "a08f84d2105de614707468dd9e9be2e3f59b5d924bbd08239bb752b34a631ce2"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_ficha.lua",
+   "tam": 18552,
+   "sha256": "a86ca03858a341b2fbfc2489be3f30b05ed639250718a4db0328f3ab7351be68"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_lectura.lua",
-   "tam": 15581,
-   "sha256": "d9101a40713cdffdc47934943347a34087371cc9e319f2e9c218b772ba4a9bd0"
+   "tam": 16120,
+   "sha256": "9091801efbb1110f2fc2e85e3b4edfa126f3da1c972f7f74ab052ea403fa31c6"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_memoria.lua",
+   "tam": 1770,
+   "sha256": "d9ea1be1b441f4f46842e87582b31bd62714adb8ff709080556d0436314365d7"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_nativo.lua",
@@ -55,6 +65,11 @@ Ii40qUH46U5Qvg5bNUhbctW0Pd5mQmNfS8gtNDt1LI0XukA7/uEr5LtP1EIl/VBaRf9/sEH4iagJtMT6
    "ruta": "plugins/engawa.koplugin/engawa_noticias.lua",
    "tam": 20768,
    "sha256": "df123c52d0311a467e66c2c1cd77a2750a7f4f652b5c1e694f434056a5f2c43d"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_obras.lua",
+   "tam": 7322,
+   "sha256": "00e6d9228935fe4b73c3745d71f657e8cc4b86ffd00eabb556264531ddf94900"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_panel.lua",
@@ -88,23 +103,23 @@ Ii40qUH46U5Qvg5bNUhbctW0Pd5mQmNfS8gtNDt1LI0XukA7/uEr5LtP1EIl/VBaRf9/sEH4iagJtMT6
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_tiempo.lua",
-   "tam": 4534,
-   "sha256": "f35d076bebf8eaa5c8a177730ab5dd2a918a8c31d019a8c98e60f75c572797cc"
+   "tam": 5298,
+   "sha256": "801b378f57e6fbed4a41372dac0bae4cb599fb8cde98b022393366d1e4ec9252"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_tienda.lua",
-   "tam": 10475,
-   "sha256": "34128c172bfbd2586846bf40ab1520e6cb308e6cdada6afb2b9f04c9d578a020"
+   "tam": 10509,
+   "sha256": "cb596fc8feb16c8d3bfbd133c3b7bc260b7e45f918ff81d401eb75df493b6bd1"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_vista.lua",
-   "tam": 45179,
-   "sha256": "ff0543a5470cf693b3245e9608340dc74b8cfa51e499b92b9027d45c20fd4ba9"
+   "tam": 45339,
+   "sha256": "be85f3224a580721ce1ffda4c9b6021c564da39b7ca42023a091760c272a2c68"
   },
   {
    "ruta": "plugins/engawa.koplugin/main.lua",
-   "tam": 36699,
-   "sha256": "4ccdfc81bb5573c3b60acc3189a6d5cd813835c28f36ba23978467a228bc1912"
+   "tam": 41287,
+   "sha256": "156a11a24cc779e2ed89af1a723e716d369d4b901defb1240aa9977c11b296fa"
   },
   {
    "ruta": "plugins/engawa.koplugin/lib/libengawa-armhf.so",
@@ -394,7 +409,7 @@ Ii40qUH46U5Qvg5bNUhbctW0Pd5mQmNfS8gtNDt1LI0XukA7/uEr5LtP1EIl/VBaRf9/sEH4iagJtMT6
   {
    "ruta": "plugins/engawa.koplugin/version.txt",
    "tam": 11,
-   "sha256": "05705fa7348135e32a2fb20597df8a72ae396c80f7b140ddc299dcb0f1a3a6ee"
+   "sha256": "30ff922acd96f4b2e28f4be773d1a534f561712a022b3cf9d21e3566dedf97af"
   }
  ]
 }
