@@ -1,14 +1,14 @@
-Be9jI/4USGmDcfYJLhC0IQnQRnXUSCWn3qpx1Qlh36FKFkSqHeDbsJEgCxfObLia46maJHIGh7/ExKIsjvrbCA==
+db6/8PNNm1bAMk5vSSUopwtwsLYNC1a0SLF8uoIEHkkv/wL/U3Hy3n1LZisXOvhx6ZcjMD1lRL0QSM6MYsyyCQ==
 {
  "paquete": "engawa",
- "version": 2026123104,
+ "version": 2026123105,
  "novedades": [
-  "La Biblioteca se clasifica sola: Manga, Libros por temas y Documentos. Con wifi, cada libro nuevo se busca y se coloca.",
-  "En la ficha: valoración, precio en papel y código QR para comprarlo en España."
+  "Los libros de Amazon ya muestran sus ilustraciones, y los tomos se abren en la página exacta.",
+  "Opcional, en la ficha: al cerrar un libro, llevar tu página a la app de Amazon."
  ],
- "blob": "engawa-2026123104.bin",
- "tam": 856360,
- "sha256": "6cb1c7c911e095aba28a1f90a9bd702a9d7e1c9e51c437d6f51051c508031a3c",
+ "blob": "engawa-2026123105.bin",
+ "tam": 1161453,
+ "sha256": "2352b7def75445020921a9bcbe257bdd31e7a03b74a0c03fe5677ee2f2ad5e92",
  "ficheros": [
   {
    "ruta": "plugins/engawa.koplugin/_meta.lua",
@@ -17,8 +17,8 @@ Be9jI/4USGmDcfYJLhC0IQnQRnXUSCWn3qpx1Qlh36FKFkSqHeDbsJEgCxfObLia46maJHIGh7/ExKIs
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_amazon.lua",
-   "tam": 16150,
-   "sha256": "a4cea9250ff84250ff72c573e38f482043e4c3adf1c84de2add15430490db5fc"
+   "tam": 17958,
+   "sha256": "a51fc02d003f49ec62972792c835ee502ab41136f0f45e544607a519cd339cb4"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_apps.lua",
@@ -67,13 +67,18 @@ Be9jI/4USGmDcfYJLhC0IQnQRnXUSCWn3qpx1Qlh36FKFkSqHeDbsJEgCxfObLia46maJHIGh7/ExKIs
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_ficha.lua",
-   "tam": 23515,
-   "sha256": "d6faade4d0142131ab8eba3154deeb9ae7c543106f3424034b91b1cb2a5f6349"
+   "tam": 24208,
+   "sha256": "d7bf85485e7425fe4350cae274078326aebed1b552ef81e1582bdee1ec03b7e1"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/engawa_jxr.lua",
+   "tam": 2159,
+   "sha256": "07f4f915f5ba5c5f9a45fcfdd5f7af361313547509a018296ac1d7a490ab2335"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_kfx.lua",
-   "tam": 21135,
-   "sha256": "cd5d609e0f5fc8ada670418bf6a1c6b224de00e5b961c2ec4be5ca281108edbd"
+   "tam": 21462,
+   "sha256": "02de7e859d6b22232a05664d276aadf4b83076157e36aac31e05ce37b2672389"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_lectura.lua",
@@ -127,8 +132,8 @@ Be9jI/4USGmDcfYJLhC0IQnQRnXUSCWn3qpx1Qlh36FKFkSqHeDbsJEgCxfObLia46maJHIGh7/ExKIs
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_progreso.lua",
-   "tam": 9814,
-   "sha256": "aa85c537863601df2e850c3a56c689c1bdedf582524c442ccf4f0b1518cc88e3"
+   "tam": 19379,
+   "sha256": "7ead88b37d847e765b01bc04d99af405982783ef1da4f4a3a4d81e8e67baef0b"
   },
   {
    "ruta": "plugins/engawa.koplugin/engawa_reposo.lua",
@@ -152,13 +157,23 @@ Be9jI/4USGmDcfYJLhC0IQnQRnXUSCWn3qpx1Qlh36FKFkSqHeDbsJEgCxfObLia46maJHIGh7/ExKIs
   },
   {
    "ruta": "plugins/engawa.koplugin/main.lua",
-   "tam": 46090,
-   "sha256": "bcf59524038606df054200c0ec755ef3c3b3737111e4f44a5f8cef3c0fd772de"
+   "tam": 46370,
+   "sha256": "3f187c1e9fb6141829d31a4c65e812d40f4204eaaf57340cff1ca9af7d6f0fef"
   },
   {
    "ruta": "plugins/engawa.koplugin/lib/libengawa-armhf.so",
    "tam": 338156,
    "sha256": "8780490d39afc4c2af050dbd44230312621c99065927d18d8436ddc8f7ee7736"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/lib/libengawa-jxr-armhf.so",
+   "tam": 288948,
+   "sha256": "e19397e77e042ca4ebb855386d15822aa1b1720ede3d4df2b055dd54597e70f9"
+  },
+  {
+   "ruta": "plugins/engawa.koplugin/lib/LICENCIA-jxrlib.txt",
+   "tam": 1313,
+   "sha256": "c5f651028d89cdc3b3825d6571deebb58b6081c2465a3d061d8a8e1263de8ca4"
   },
   {
    "ruta": "icons/appbar.filebrowser.svg",
@@ -443,7 +458,7 @@ Be9jI/4USGmDcfYJLhC0IQnQRnXUSCWn3qpx1Qlh36FKFkSqHeDbsJEgCxfObLia46maJHIGh7/ExKIs
   {
    "ruta": "plugins/engawa.koplugin/version.txt",
    "tam": 11,
-   "sha256": "4a46e82af7d24146bec165083d7224085ee47cca3c11badccb5f96e17df93970"
+   "sha256": "1f8a1afa4c581f3a0c87188075e00b5c0b57682c1275b5abeeef6eb423e15dbb"
   }
  ]
 }
